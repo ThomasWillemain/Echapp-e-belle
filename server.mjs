@@ -338,6 +338,7 @@ const legalPages={
  ['Compte et réservation','Pour exécuter le contrat ou préparer un séjour à votre demande, nous utilisons le nom, l’adresse e-mail, la version des conditions acceptées, une empreinte sécurisée du mot de passe, les annonces, les photos, les dates, le nombre de voyageurs et les échanges utiles. Sans les informations obligatoires, la fonction correspondante ne peut pas être fournie. La consultation du catalogue reste accessible sans compte. Pour toute question sur l’utilisation de vos données, consultez les coordonnées du responsable ci-dessus.'],
  ['Destinataires et visibilité','L’équipe autorisée gère les comptes et les demandes. Le nom de l’hôte, son statut, les coordonnées professionnelles déclarées, le numéro d’enregistrement, les photos, la description et les notes agrégées sont publics. Le statut de résidence principale et l’horodatage de la déclaration sont réservés à l’administration pour le contrôle des obligations légales et aux autorités habilitées sur demande légitime. Les participants au séjour accèdent aux échanges et aux informations nécessaires à sa gestion. Évitez les documents d’identité, coordonnées bancaires et informations sensibles dans les annonces et messages.'],
  ['Paiements et obligations légales','Stripe traite les abonnements. PayPal intervient pour les comptes vendeurs et les réservations lorsque ce service est activé. Nous conservons les identifiants de transaction, montants, statuts et références de remboursement nécessaires à l’exécution du service, à la gestion des litiges et aux obligations comptables. Les formulaires bancaires sont hébergés par les prestataires. Consultez les politiques de <a href="https://stripe.com/fr/privacy">Stripe</a> et de <a href="https://www.paypal.com/fr/legalhub/paypal/privacy-full">PayPal</a>.'],
+ ['Confirmations par e-mail','Pour exécuter le service, les confirmations liées à votre compte, vos annonces, abonnements et réservations sont transmises à votre adresse via Google Apps Script et Gmail. Ces messages sont transactionnels. Le journal de suivi du site conserve les références techniques pendant 30 jours.'],
  ['Hébergement et transferts','Render héberge l’application et Turso les données. Le chargement des polices Google Fonts et des illustrations Unsplash peut communiquer à ces services votre adresse IP et des informations sur le navigateur. Certains prestataires interviennent hors de l’Espace économique européen, notamment aux États-Unis. Demandez via le formulaire de contact les pays et les garanties applicables à votre traitement.'],
  ['Sécurité et mesure de fréquentation','Notre intérêt légitime à sécuriser et maintenir le service justifie le contrôle des tentatives de connexion et la gestion des incidents. Les compteurs de fréquentation enregistrent une date, une page et un total, sans identifiant individuel. Le tableau de bord présente les 30 derniers jours.'],
  ['Cookies et stockage local','Le cookie eb_session permet de rester connecté pendant 14 jours au maximum. La déconnexion le supprime. Le choix de langue est enregistré dans votre navigateur sous echappeebelle_locale jusqu’à modification ou effacement. Vous pouvez effacer ces données dans les réglages du navigateur. La session administrateur dure 30 minutes au maximum.'],
@@ -374,7 +375,74 @@ CREATE TABLE IF NOT EXISTS enquiries(id TEXT PRIMARY KEY,email TEXT,message TEXT
 CREATE TABLE IF NOT EXISTS views(day TEXT, path TEXT, hits INTEGER, PRIMARY KEY(day,path));
 `);
 await db.exec('CREATE TABLE IF NOT EXISTS admin_identity(id INTEGER PRIMARY KEY CHECK(id=1),email TEXT NOT NULL,salt TEXT NOT NULL,digest TEXT NOT NULL)');
+// Transactional outbox. The mail worker has no access to account credentials or the rest of the database.
+const mailKey=process.env.EB_MAIL_WORKER||'';
+const mailUrl='https://echappee-belle.onrender.com/';
+await db.exec(`
+CREATE TABLE IF NOT EXISTS mail_outbox(
+ id INTEGER PRIMARY KEY,user_id TEXT NOT NULL,kind TEXT NOT NULL,ref TEXT NOT NULL,
+ created INTEGER DEFAULT (unixepoch()), available INTEGER DEFAULT (unixepoch()), attempts INTEGER DEFAULT 0,
+ lease TEXT,sent INTEGER, UNIQUE(user_id,kind,ref)
+);
+CREATE INDEX IF NOT EXISTS mail_due ON mail_outbox(sent,available);
+CREATE TABLE IF NOT EXISTS mail_worker_state(id INTEGER PRIMARY KEY, last_seen INTEGER);
+`);
+for(const [kind,event,uid,ref,when] of [
+ ['account','INSERT ON users','NEW.id','NEW.id','1'],
+ ['listing','INSERT ON listings','NEW.owner_id','NEW.id',"NEW.status='pending'"],
+ ['approved','UPDATE OF status ON listings','NEW.owner_id','NEW.id',"NEW.status='active' AND OLD.status<>'active'"],
+ ['subscribed','INSERT ON subscriptions','NEW.user_id','NEW.paypal_id',"NEW.status='active' AND NEW.paypal_id LIKE 'sub_%'"],
+ ['activated','UPDATE OF status ON subscriptions','NEW.user_id','NEW.paypal_id',"NEW.status='active' AND OLD.status<>'active' AND NEW.paypal_id LIKE 'sub_%'"],
+ ['ended','UPDATE OF status ON subscriptions','NEW.user_id','NEW.paypal_id',"NEW.status IN ('canceled','cancelled') AND NEW.status<>OLD.status AND NEW.paypal_id LIKE 'sub_%'"],
+ ...['guest','owner'].flatMap(role=>['confirmed','cancelled'].map(status=>[role+'_'+status,'UPDATE OF status ON bookings','NEW.'+role+'_id','NEW.id',"NEW.status='"+status+"' AND OLD.status='"+(status==='confirmed'?'pending':'confirmed')+"'"]))
+]){
+ await db.prepare(`CREATE TRIGGER IF NOT EXISTS eb_mail_${kind} AFTER ${event} WHEN ${when}
+ BEGIN INSERT OR IGNORE INTO mail_outbox(user_id,kind,ref) VALUES(${uid},'${kind}',${ref}); END`).run();
+}
+const mailTexts={
+ account:['Compte créé','Votre compte Échappée belle a été créé. Vous pouvez maintenant vous connecter et retrouver vos séjours. Si vous n’êtes pas à l’origine de cette inscription, contactez-nous.'],
+ listing:['Annonce reçue','Votre annonce a été enregistrée. Elle doit être validée avant sa publication.'],
+ approved:['Annonce validée','Votre annonce est validée. Elle est visible tant que votre abonnement et votre compte sont actifs.'],
+ subscribed:['Abonnement activé','Votre abonnement hôte à 10 € par mois est actif. Il se renouvelle tous les mois. Vous pouvez demander sa résiliation depuis votre espace pour la fin de la période payée.'],
+ ending:['Résiliation enregistrée','Votre demande de résiliation a été enregistrée par Stripe. La publication reste accessible jusqu’à la fin de la période payée.'],
+ ended:['Abonnement terminé','Votre abonnement hôte est terminé. Vos annonces nécessitent un abonnement actif pour être visibles.']
+};
+async function mailContent(row){
+ let content=mailTexts[row.kind==='activated'?'subscribed':row.kind];
+ if(!content){
+   const b=await db.prepare('SELECT starts_on,ends_on,total_cents,refund_cents FROM bookings WHERE id=? AND (guest_id=? OR owner_id=?)').get(row.ref,row.user_id,row.user_id);
+   if(!b)return null;
+   const cancelled=row.kind.endsWith('_cancelled'),host=row.kind.startsWith('owner_');
+   if(![b.starts_on,b.ends_on].every(date=>/^\d{4}-\d{2}-\d{2}$/.test(date)))return null;
+   const period='Du '+b.starts_on+' au '+b.ends_on+' · '+money(b.total_cents)+' €.';
+   content=[cancelled?'Réservation annulée':host?'Nouvelle réservation confirmée':'Séjour confirmé',period+'\nRéférence '+row.ref+'\n'+(cancelled?'Annulation enregistrée. Montant du remboursement prévu : '+money(b.refund_cents)+' €. Consultez PayPal pour son suivi.':host?'Un voyageur a réservé votre logement. Retrouvez les détails dans votre espace hôte.':'Votre paiement a été confirmé. Retrouvez le séjour dans vos réservations.')];
+ }
+ return {to:row.email,subject:'Échappée belle — '+content[0],body:'Bonjour,\n\n'+content[1]+'\n\nMon espace : '+mailUrl+'\nConditions : '+mailUrl+'cgu\nContact : '+mailUrl+'contact\n\nÉchappée belle · Prenium Studio'};
+}
+async function mailWorker(req,res){
+ const auth=req.headers.authorization||'';
+ if(req.method!=='POST'||mailKey.length!==64||!timingSafeEqual(Buffer.from(hash(auth)),Buffer.from(hash('Bearer '+mailKey))))throw fail(403,'Accès refusé.');
+ const {action,id,lease}=await body(req);
+ if(action==='test')return json(res,200,{to:process.env.EB_MAIL_TEST_TO,subject:'Échappée belle — Test des confirmations',body:'Ce message de test vérifie l’envoi des confirmations automatiques depuis votre compte professionnel. Aucun paiement ni réservation.'});
+ if(action==='ack'){
+   const result=await db.prepare('UPDATE mail_outbox SET sent=unixepoch(),lease=NULL WHERE id=? AND lease=? AND sent IS NULL').run(id,lease);
+   return json(res,200,{ok:!!result.changes});
+ }
+ if(action!=='next')throw fail(400,'Commande inconnue.');
+ await db.prepare('INSERT OR REPLACE INTO mail_worker_state VALUES(1,unixepoch())').run();
+ const claim=randomBytes(16).toString('hex');
+ const item=await db.prepare(`UPDATE mail_outbox SET lease=?,available=unixepoch()+1800,attempts=attempts+1 WHERE id=(
+ SELECT id FROM mail_outbox WHERE sent IS NULL AND attempts<4 AND available<=unixepoch() AND created>unixepoch()-172800
+ ORDER BY (kind='account'),id LIMIT 1) RETURNING id,user_id,kind,ref`).get(claim);
+ if(!item)return json(res,200,{empty:true});
+ const user=await db.prepare('SELECT email FROM users WHERE id=?').get(item.user_id);
+ if(!user||!/^[^\s,;<>@]+@[^\s,;<>@]+\.[^\s,;<>@]+$/.test(user.email))return json(res,200,{empty:true});
+ const message=await mailContent({...item,email:user.email});
+ return json(res,200,message?{...message,id:item.id,lease:claim}:{empty:true});
+}
+
 async function cleanRecords(){
+ await db.prepare('DELETE FROM mail_outbox WHERE created<unixepoch()-2592000').run();
  await db.prepare("DELETE FROM enquiries WHERE created_at<strftime('%Y-%m-%dT%H:%M:%fZ','now','-12 months')").run();
  await db.prepare('DELETE FROM sessions WHERE expires_at<?').run(Date.now());
 }
@@ -457,6 +525,7 @@ async function adminRoute(req,res,path){
       if(!/^sub_[a-zA-Z0-9]+$/.test(sub?.paypal_id))throw fail(409,'Abonnement indisponible.');
       const result=await stripe('subscriptions/'+sub.paypal_id,{cancel_at_period_end:'true'});
       if(!result.cancel_at_period_end)throw fail(409,'Résiliation non confirmée.');
+      await db.prepare("INSERT OR IGNORE INTO mail_outbox(user_id,kind,ref) SELECT user_id,'ending',paypal_id FROM subscriptions WHERE id=?").run(id);
       return ok({message:'Stripe confirme la résiliation en fin de période.'});
     }else throw fail(400,'Action inconnue.');
     return ok({message:'Modification enregistrée.'});
@@ -468,7 +537,8 @@ async function adminRoute(req,res,path){
       db.prepare("SELECT (SELECT count(*) FROM users) comptes,(SELECT count(*) FROM listings WHERE status='pending') attente,(SELECT count(*) FROM bookings) réservations,(SELECT count(*) FROM subscriptions WHERE status='active') abonnements").get(),
       db.prepare("SELECT day jour,path page,hits vues FROM views WHERE day>=date('now','-29 days') ORDER BY day DESC,path").all()
     ]);
-    return ok({counts,views});
+    const mail=await db.prepare("SELECT count(sent) sent,count(*)-count(sent) pending,(SELECT datetime(last_seen,'unixepoch') FROM mail_worker_state WHERE id=1) last_seen FROM mail_outbox").get();
+    return ok({counts,views,mail});
   }
   if(tab==='photos')return ok(JSON.parse((await db.prepare("SELECT images_json FROM listings WHERE id=?").get(id))?.images_json||'[]'));
   const sql={
@@ -560,6 +630,7 @@ async function load(next,p=0){
  try{const d=await api('data',{tab,page});if(seq!==serial)return;view.replaceChildren();
  if(tab==='stats'){
  const cards=el('div',view);cards.className='cards';for(const [k,v] of Object.entries({...d.counts,'pages vues':d.views.reduce((n,r)=>n+r.vues,0)})){const c=el('article',cards);el('small',c,k==='attente'?'À valider':k);el('b',c,v)}
+ el('h2',view,'Confirmations par e-mail · 30 jours');el('p',view,d.mail.sent+' envois acceptés par Google · '+d.mail.pending+' sans confirmation d’envoi. Dernier contrôle du service : '+(d.mail.last_seen?d.mail.last_seen+' UTC':'en attente de connexion'));
  el('h2',view,'Fréquentation sur 30 jours');el('p',view,'Pages publiques demandées depuis la mise en service du compteur, robots inclus. Jours en UTC.');table(d.views);return}
  if(tab==='copy'){
  const f=el('form',view);el('p',f,'Accueil en français · Effacez un champ pour retrouver le texte initial.');
@@ -574,6 +645,7 @@ window.addEventListener('pagehide',reset)
 async function route(req, res) {
   const url = new URL(req.url, BASE_URL);
   const path = url.pathname;
+  if(path==='/api/mail-worker')return mailWorker(req,res);
   if(path==='/admin'||path.startsWith('/admin/'))return adminRoute(req,res,path);
   if(req.method==='GET'&&adminPages.includes(path)){
     db.prepare("INSERT INTO views VALUES(date('now'),?,1) ON CONFLICT(day,path) DO UPDATE SET hits=hits+1").run(path).catch?.(()=>{});
@@ -643,7 +715,7 @@ async function route(req, res) {
     const name = String(data.name || '').trim().slice(0, 80);
     const email = String(data.email || '').trim().toLowerCase();
     const password = String(data.password || '');
-    if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 12 || password.length > 200) {
+    if (email.length>254||/[,;<>]/.test(email)||name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 12 || password.length > 200) {
       throw fail(400, 'Indiquez un prénom, une adresse e-mail valide et un code d’au moins 12 caractères.');
     }
     const id = randomBytes(16).toString('hex');
@@ -710,6 +782,7 @@ async function route(req, res) {
     const s=await requireSession(req);const sub=(await db.prepare("SELECT * FROM subscriptions WHERE user_id=? AND status IN ('active','pending','past_due') ORDER BY (status='active') DESC, updated_at DESC LIMIT 1").get(s.id));
     if(sub?.paypal_id?.startsWith('sub_')){
       await stripe('subscriptions/'+sub.paypal_id,{cancel_at_period_end:'true'});
+      await db.prepare("INSERT OR IGNORE INTO mail_outbox(user_id,kind,ref) VALUES(?,'ending',?)").run(s.id,sub.paypal_id);
       return json(res,200,{message:'Résiliation enregistrée pour la fin de la période payée.'});
     }
     if(!sub?.paypal_id)throw fail(404,'Aucun abonnement PayPal actif à résilier.');
