@@ -15,6 +15,7 @@ const HOST = process.env.HOST || '127.0.0.1';
 const BASE_URL = (process.env.APP_BASE_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 const SESSION_SECRET = process.env.SESSION_SECRET || randomBytes(48).toString('hex');
 const DB_PATH = resolve(ROOT, process.env.DATABASE_PATH || './data/echappee.sqlite');
+const bookingFee=Number(process.env.PLATFORM_FEE_PERCENT || '0');
 const PAYPAL_MODE = process.env.PAYPAL_ENV === 'live' ? 'live' : 'sandbox';
 const PAYPAL_API = PAYPAL_MODE === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
 const PAYPAL_CLIENT_ID = process.env.PAYPAL_CLIENT_ID || '';
@@ -380,11 +381,12 @@ async function route(req, res) {
   if (req.method === 'POST' && path === '/api/paypal/onboarding') {
     const s=await requireSession(req);
     if(process.env.PAYPAL_MARKETPLACE_APPROVED!=='true'||!process.env.PAYPAL_BN_CODE||!process.env.PAYPAL_PLATFORM_MERCHANT_ID)throw fail(503,'La plateforme doit d’abord être approuvée par PayPal pour connecter les comptes vendeurs.');
+    if((await body(req)).consent!==true)throw fail(400,'Veuillez confirmer le partage des données nécessaires avec PayPal.');
     const tracking=randomBytes(24).toString('hex');
     const referral=await paypalApi('/v2/customer/partner-referrals','POST',{
       tracking_id:tracking,
       partner_config_override:{return_url:`${BASE_URL}/api/paypal/seller-return?tracking=${tracking}`},
-      operations:[{operation:'API_INTEGRATION',api_integration_preference:{rest_api_integration:{integration_method:'PAYPAL',integration_type:'THIRD_PARTY',third_party_details:{features:['PAYMENT','REFUND','PARTNER_FEE']}}}}],
+      operations:[{operation:'API_INTEGRATION',api_integration_preference:{rest_api_integration:{integration_method:'PAYPAL',integration_type:'THIRD_PARTY',third_party_details:{features:['PAYMENT','REFUND',...(bookingFee>0?['PARTNER_FEE']:[])]}}}}],
       products:['EXPRESS_CHECKOUT'],legal_consents:[{type:'SHARE_DATA_CONSENT',granted:true}]
     },`eb-onboard-${tracking}`,process.env.PAYPAL_PLATFORM_MERCHANT_ID);
     const actionUrl=referral.links?.find(x=>x.rel==='action_url')?.href;
@@ -396,12 +398,13 @@ async function route(req, res) {
     const tracking=url.searchParams.get('tracking')||url.searchParams.get('merchantId');
     const sellerId=url.searchParams.get('merchantIdInPayPal');
     const record=tracking&&(await db.prepare('SELECT * FROM seller_onboarding WHERE tracking_id=? AND expires_at>?').get(tracking,Date.now()));
-    if(!record||!sellerId||url.searchParams.get('permissionsGranted')!=='true'||url.searchParams.get('isEmailConfirmed')!=='true')throw fail(400,'PayPal n’a pas confirmé la connexion complète du compte vendeur.');
+    if(!record||record.user_id!==(await requireSession(req)).id||!sellerId||url.searchParams.get('permissionsGranted')!=='true'||url.searchParams.get('isEmailConfirmed')!=='true')throw fail(400,'PayPal n’a pas confirmé la connexion complète du compte vendeur.');
     if(process.env.PAYPAL_MARKETPLACE_APPROVED!=='true'||!process.env.PAYPAL_PLATFORM_MERCHANT_ID)throw fail(503,'La vérification du vendeur attend la validation de la plateforme PayPal.');
     const details=await paypalApi(`/v1/customer/partners/${encodeURIComponent(process.env.PAYPAL_PLATFORM_MERCHANT_ID)}/merchant-integrations/${encodeURIComponent(sellerId)}`,'GET',undefined,undefined,sellerId);
     const scopes=(details.oauth_integrations||[]).flatMap(x=>x.oauth_third_party||[]).flatMap(x=>x.scopes||[]);
-    if(details.payments_receivable!==true||details.primary_email_confirmed!==true||!scopes.some(x=>x.endsWith('/payments/realtimepayment'))||!scopes.some(x=>x.endsWith('/payments/refund')))throw fail(403,'PayPal n’a pas encore activé les paiements et autorisations nécessaires pour ce vendeur.');
+    if(details.tracking_id!==tracking||details.merchant_id!==sellerId||details.payments_receivable!==true||details.primary_email_confirmed!==true||!scopes.some(x=>x.endsWith('/payments/realtimepayment'))||!scopes.some(x=>x.endsWith('/payments/refund')))throw fail(403,'PayPal n’a pas encore activé les paiements et autorisations nécessaires pour ce vendeur.');
     (await db.prepare('UPDATE users SET paypal_merchant_id=? WHERE id=?').run(sellerId,record.user_id));
+    await db.prepare('UPDATE listings SET paypal_merchant_id=? WHERE owner_id=? AND paypal_merchant_id IS NULL').run(sellerId,record.user_id);
     (await db.prepare('DELETE FROM seller_onboarding WHERE tracking_id=?').run(tracking));
     res.writeHead(303,{Location:'/?seller=connected','Cache-Control':'no-store'});return res.end();
   }
@@ -412,7 +415,7 @@ async function route(req, res) {
     if (!listing) throw fail(404, 'Ce logement n’est plus disponible.');
     if (listing.owner_id === s.id) throw fail(400, 'Vous ne pouvez pas réserver votre propre logement.');
     if (!listing.paypal_merchant_id) throw fail(503, 'Le propriétaire doit connecter son compte vendeur PayPal avant de recevoir une réservation.', 'SELLER_NOT_ONBOARDED');
-    if (process.env.PAYPAL_MARKETPLACE_APPROVED !== 'true' || !process.env.PAYPAL_BN_CODE || !process.env.PLATFORM_FEE_PERCENT) throw fail(503, 'Les paiements avec versement automatique attendent l’approbation PayPal de la plateforme et la définition de sa commission.', 'MARKETPLACE_NOT_READY');
+    if (process.env.PAYPAL_MARKETPLACE_APPROVED !== 'true' || !process.env.PAYPAL_BN_CODE || !process.env.PAYPAL_PLATFORM_MERCHANT_ID || !process.env.PAYPAL_WEBHOOK_ID) throw fail(503, 'Les paiements avec versement automatique attendent l’approbation PayPal de la plateforme et la configuration des notifications.', 'MARKETPLACE_NOT_READY');
     const start = String(data.start || ''); const end = String(data.end || '');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || end <= start || start < new Date().toISOString().slice(0,10)) throw fail(400, 'Choisissez des dates valides.');
     (await db.prepare("UPDATE bookings SET status='expired' WHERE status='pending' AND created_at<?").run(new Date(Date.now()-30*60*1000).toISOString()));
@@ -422,7 +425,7 @@ async function route(req, res) {
     const guests = Math.max(1,Math.min(16,Number(data.guests)||1)); const total = nights*listing.price_cents;
     if (nights < 1 || nights > 90) throw fail(400,'La durée du séjour doit être comprise entre 1 et 90 nuits.');
     const id = randomBytes(12).toString('hex');
-    const percent = Number(process.env.PLATFORM_FEE_PERCENT);
+    const percent = bookingFee;
     if (!Number.isFinite(percent) || percent < 0 || percent > 30) throw fail(503,'La commission doit être définie entre 0 et 30 %.');
     const fee = Math.round(total*percent/100);
     const inserted=(await db.prepare(`INSERT INTO bookings(id,listing_id,guest_id,owner_id,starts_on,ends_on,guests,total_cents,status,platform_fee_cents,created_at)
@@ -435,7 +438,7 @@ async function route(req, res) {
         amount:{currency_code:'EUR',value:money(total)},
         payment_instruction:{disbursement_mode:'INSTANT',...(fee?{platform_fees:[{amount:{currency_code:'EUR',value:money(fee)}}]}:{})},
         description:`Séjour ${listing.title} · ${nights} nuit(s)` }],
-      application_context:{brand_name:'Échappée belle',user_action:'PAY_NOW',return_url:`${BASE_URL}/paypal/booking-return`,cancel_url:`${BASE_URL}/?booking=cancelled`}
+      application_context:{brand_name:'Échappée belle',user_action:'PAY_NOW',return_url:`${BASE_URL}/paypal/booking-return`,cancel_url:`${BASE_URL}/paypal/booking-cancel?bookingId=${id}`}
     },`eb-booking-${id}`,listing.paypal_merchant_id); }
     catch(error){(await db.prepare("UPDATE bookings SET status='cancelled',cancelled_at=? WHERE id=? AND status='pending'").run(nowIso(),id));throw error;}
     const approve = order.links?.find(x=>x.rel==='approve')?.href;
@@ -443,13 +446,18 @@ async function route(req, res) {
     (await db.prepare('UPDATE bookings SET paypal_order_id=? WHERE id=?').run(order.id,id));
     return json(res,201,{bookingId:id,approvalUrl:approve,total:total/100});
   }
+  if(req.method==='GET' && path==='/paypal/booking-cancel'){
+    const s=await requireSession(req);
+    await db.prepare("UPDATE bookings SET status='cancelled',cancelled_at=? WHERE id=? AND guest_id=? AND status='pending' AND capture_id IS NULL").run(nowIso(),url.searchParams.get('bookingId')||'',s.id);
+    res.writeHead(303,{Location:'/?booking=cancelled','Cache-Control':'no-store'});return res.end();
+  }
   if (req.method === 'GET' && path === '/paypal/booking-return') {
     const s = await requireSession(req); const orderId=url.searchParams.get('token');
     const booking=(await db.prepare("SELECT b.*,l.paypal_merchant_id FROM bookings b JOIN listings l ON l.id=b.listing_id WHERE b.paypal_order_id=? AND b.guest_id=? AND b.status='pending'").get(orderId,s.id));
     if(!booking)throw fail(404,'Réservation ou paiement introuvable.');
     const capture=await paypalApi(`/v2/checkout/orders/${encodeURIComponent(orderId)}/capture`,'POST',{},`eb-capture-${booking.id}`,booking.paypal_merchant_id);
     const cap=capture.purchase_units?.[0]?.payments?.captures?.[0];
-    if(capture.status!=='COMPLETED'||!cap?.id||cap.amount?.currency_code!=='EUR'||Number(cap.amount.value)!==booking.total_cents/100)throw fail(502,'PayPal n’a pas confirmé le montant attendu. La réservation reste en attente.');
+    if(capture.status!=='COMPLETED'||cap?.status!=='COMPLETED'||!cap?.id||cap.amount?.currency_code!=='EUR'||Number(cap.amount.value)!==booking.total_cents/100)throw fail(502,'PayPal n’a pas confirmé le montant attendu. La réservation reste en attente.');
     (await db.prepare("UPDATE bookings SET status='confirmed',capture_id=? WHERE id=? AND status='pending'").run(cap.id,booking.id));
     res.writeHead(303,{Location:'/?booking=confirmed', 'Cache-Control':'no-store'});return res.end();
   }
