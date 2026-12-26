@@ -305,7 +305,11 @@ CREATE TABLE IF NOT EXISTS suspended(user_id TEXT PRIMARY KEY, since TEXT);
 CREATE TABLE IF NOT EXISTS homepage(id INTEGER PRIMARY KEY, title TEXT, intro TEXT, host TEXT);
 CREATE TABLE IF NOT EXISTS views(day TEXT, path TEXT, hits INTEGER, PRIMARY KEY(day,path));
 `);
+await db.exec('CREATE TABLE IF NOT EXISTS admin_identity(id INTEGER PRIMARY KEY CHECK(id=1),email TEXT NOT NULL,salt TEXT NOT NULL,digest TEXT NOT NULL)');
 const adminSessions=new Map();
+let loginAttempts=[];
+const adminDigest=async(password,salt)=>Buffer.from(await scrypt(password,salt,64,{N:131072,r:8,p:1,maxmem:192*1024*1024}));
+let checkingPassword=false;
 const adminKey=process.env.EB_ADMIN_KEY||'';
 const adminPages=['/','/sejours','/devenir-hote'];
 const escapeCopy=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
@@ -320,16 +324,45 @@ async function adminRoute(req,res,path){
   }
   if(req.method!=='POST'||req.headers.origin!==new URL(BASE_URL).origin||req.headers['content-type']!=='application/json')throw fail(403,'Requête refusée.');
   const ok=value=>json(res,200,value);
-  for(const [k,t] of adminSessions)if(t<=Date.now())adminSessions.delete(k);
+  for(const [k,t] of adminSessions)if(t.expires<=Date.now())adminSessions.delete(k);
   if(path==='/admin/login'){
-    const {key}=await body(req);
-    if(adminKey.length<40||typeof key!=='string'||!timingSafeEqual(Buffer.from(hash(key)),Buffer.from(hash(adminKey))))throw fail(401,'Clé invalide ou accès non configuré.');
+    const {key,email,password}=await body(req);
+    const recovery=typeof key==='string' && adminKey.length>=40 && timingSafeEqual(Buffer.from(hash(key)),Buffer.from(hash(adminKey)));
+    if(!recovery){
+      const denied=()=>fail(401,'Adresse ou mot de passe incorrect.');
+      if(typeof email!=='string'||typeof password!=='string'||password.length>200||!password)throw denied();
+      const now=Date.now();
+      loginAttempts=loginAttempts.filter(t=>now-t<300000);
+      if(checkingPassword||loginAttempts.length>=8)throw fail(429,'Trop de tentatives. Réessayez dans cinq minutes.');
+      loginAttempts.push(now);
+      checkingPassword=true;
+      try{
+        const account=await db.prepare('SELECT * FROM admin_identity WHERE id=1').get();
+        const digest=await adminDigest(password,account?.salt||randomBytes(16).toString('hex'));
+        if(!account||!timingSafeEqual(digest,Buffer.from(account.digest,'hex'))||email.trim().toLowerCase()!==account.email)throw denied();
+        loginAttempts=[];
+      }finally{checkingPassword=false}
+    }
     const token=randomBytes(32).toString('hex');
-    adminSessions.set(hash(token),Date.now()+1800000);
-    return ok({token});
+    adminSessions.set(hash(token),{expires:Date.now()+1800000,recovery});
+    return ok({token,recovery});
   }
   const session=hash((req.headers.authorization||'').replace(/^Bearer /,''));
   if(!adminSessions.has(session))throw fail(401,'Reconnectez-vous.');
+  if(path==='/admin/password'){
+    const access=adminSessions.get(session);
+    if(!access.recovery)throw fail(403,'La clé de secours est requise.');
+    const {email,password}=await body(req);
+    if(typeof email!=='string'||email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())||typeof password!=='string'||password.trim().length<15||password.length>200||password===adminKey)throw fail(400,'Vérifiez votre adresse et choisissez un mot de passe distinct de 15 à 200 caractères.');
+    const salt=randomBytes(24).toString('hex');
+    const digest=await adminDigest(password,salt);
+    if(adminSessions.get(session)!==access||access.expires<=Date.now())throw fail(401,'Session expirée.');
+    await db.prepare('INSERT OR REPLACE INTO admin_identity VALUES(1,?,?,?)').run(email.trim().toLowerCase(),salt,digest.toString('hex'));
+    adminSessions.clear();loginAttempts=[];
+    const token=randomBytes(32).toString('hex');
+    adminSessions.set(hash(token),{expires:Date.now()+1800000,recovery:false});
+    return ok({token});
+  }
   if(path==='/admin/logout'){adminSessions.delete(session);return ok({});}
   const {tab,id,action,title,intro,host,page}=await body(req);
   if(path==='/admin/save'){
@@ -380,19 +413,44 @@ const adminHtml=`<!doctype html><html lang="fr"><meta charset="utf-8"><meta name
 *{box-sizing:border-box}body{margin:0;background:#f3f7f5;color:#163c46;font:15px/1.5 system-ui}header{background:#113e43;color:white;padding:22px 5%;display:flex;align-items:center;justify-content:space-between}strong{font-size:21px;letter-spacing:-.7px}main{width:90%;max-width:1340px;margin:36px auto}h1{font-size:clamp(28px,4vw,44px);line-height:1.12;letter-spacing:-.05em}h2{font-size:20px}button,input,textarea{font:inherit;padding:11px 15px;border-radius:10px;border:1px solid #d5e5e0;background:white;color:inherit}button{cursor:pointer;font-weight:600;color:#145850;font-size:14px}button:hover,button.on,button[type=submit]{background:#126e66;color:white}button:disabled{opacity:.55}input,textarea{width:100%;margin:7px 0 18px}form,.panel,article{background:white;border:1px solid #dae7e3;border-radius:18px;padding:clamp(16px,3vw,34px)}form{max-width:680px}#login{margin:10vh auto;max-width:465px}nav,.bar{display:flex;flex-wrap:wrap;gap:7px}nav{border-bottom:1px solid #d5e5e0;padding-bottom:20px}.panel{padding:0;overflow:auto;margin:18px 0}table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:14px;border-bottom:1px solid #e6eeea;min-width:100px;max-width:350px;overflow-wrap:anywhere}th,small{font-size:12px;letter-spacing:.07em;text-transform:uppercase}th{background:#e2eee9}td button{margin:3px;padding:7px}p{color:#48676b}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px}article b{display:block;font-size:32px;color:#126e66}#msg{color:#98420b;font-weight:600}a{color:#126e66;margin-right:8px}header span{color:#aedbd2;margin-left:12px}@media(max-width:600px){header span{display:none}main{margin-top:20px}td{min-width:130px}}
 </style>
 <header><div><strong>↗ Échappée belle</strong><span>Administration</span></div><button hidden id="exit">Déconnexion</button></header>
-<main><p id="msg" role="status"></p><form id="login"><small>Prenium Studio</small><h1>Accès privé</h1><label>Clé d’administration<input type="password" id="secret" autocomplete="current-password" required></label><button type="submit">Se connecter →</button><p>La session se termine après 30 minutes ou au rechargement de la page.</p></form><section id="desk" hidden><nav></nav><h1 id="heading"></h1><div id="view"></div></section></main>
+<main><p id="msg" role="status"></p><form id="login"><small>Prenium Studio</small><h1>Accès privé</h1><label>Adresse e-mail<input id="email" name="email" type="email" autocomplete="username" required></label><label>Mot de passe<input type="password" id="password" name="password" autocomplete="current-password" maxlength="200" required></label><button type="submit">Se connecter →</button><p>La session se termine après 30 minutes ou au rechargement de la page.</p><button type="button" id="backup">Utiliser la clé de secours</button></form>
+<form id="recover" hidden><h1>Accès de secours</h1><label>Clé d’administration<input type="password" id="secret" autocomplete="off" required></label><button type="submit">Continuer</button> <button type="button" id="back">Retour</button></form>
+<form id="setup" hidden><small>Prenium Studio</small><h1>Configurer mon accès</h1><p>Ces identifiants remplaceront les précédents et fermeront les autres sessions administrateur.</p>
+<label>Adresse e-mail de connexion<input id="account" type="email" autocomplete="username" required maxlength="254"></label>
+<label>Nouveau mot de passe<input type="password" autocomplete="new-password" id="first" minlength="15" maxlength="200" required></label>
+<label>Confirmer le mot de passe<input type="password" autocomplete="new-password" id="second" minlength="15" maxlength="200" required></label>
+<p>Utilisez au moins 15 caractères et un mot de passe unique.</p><button type="submit">Enregistrer et ouvrir le tableau de bord</button> <button type="button" id="skip">Continuer sans modifier</button></form>
+<section id="desk" hidden><nav></nav><h1 id="heading"></h1><div id="view"></div></section></main>
 <script nonce="NONCE_TOKEN">
 const $=s=>document.querySelector(s), view=$('#view'), msg=$('#msg'),tabs={stats:'Vue d’ensemble',users:'Comptes',listings:'Annonces',bookings:'Réservations',stripe:'Stripe',paypal:'PayPal',copy:'Contenus'};
 let token='',tab='stats',page=0,serial=0,timer;
 function el(tag,parent,text){const n=document.createElement(tag);if(text!=null)n.textContent=text;parent.append(n);return n}
 function button(p,t,fn){const b=el('button',p,t);b.onclick=fn;return b}
-function reset(){clearTimeout(timer);token='';serial++;view.replaceChildren();$('#desk').hidden=$('#exit').hidden=true;$('#login').hidden=false;msg.textContent=''}
+function reset(){for(const f of document.forms)f.reset();$('#recover').hidden=$('#setup').hidden=true;clearTimeout(timer);token='';serial++;view.replaceChildren();$('#desk').hidden=$('#exit').hidden=true;$('#login').hidden=false;msg.textContent=''}
 async function api(path,data={}){
  const r=await fetch('/admin/'+path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(data)});
  const j=await r.json();if(!r.ok){if(r.status===401)reset();throw Error(j.error)}return j
 }
 function error(e){msg.textContent=e.message}
-$('#login').onsubmit=async e=>{e.preventDefault();const key=$('#secret').value;$('#secret').value='';try{token=(await api('login',{key})).token;timer=setTimeout(reset,1800000);$('#login').hidden=true;$('#desk').hidden=$('#exit').hidden=false;load('stats')}catch(e){error(e)}};
+function enter(result){
+ clearTimeout(timer);token=result.token;timer=setTimeout(reset,1800000);
+ for(const f of document.forms){f.reset();f.hidden=true}
+ msg.textContent='';$('#exit').hidden=false;
+ if(result.recovery){$('#setup').hidden=false;return}
+ $('#desk').hidden=false;load('stats')
+}
+$('#backup').onclick=()=>{reset();$('#login').hidden=true;$('#recover').hidden=false};
+$('#back').onclick=reset;
+$('#skip').onclick=()=>{$('#setup').reset();$('#setup').hidden=true;$('#desk').hidden=false;load('stats')};
+for(const id of ['login','recover','setup']){
+ $('#'+id).onsubmit=async e=>{
+  e.preventDefault();const submit=e.currentTarget.querySelector('button[type=submit]');
+  if(id==='setup'&&$('#first').value!==$('#second').value){msg.textContent='Les mots de passe ne correspondent pas.';return}
+  const data=id==='setup'?{email:$('#account').value,password:$('#first').value}:id==='recover'?{key:$('#secret').value}:{email:$('#email').value,password:$('#password').value};
+  submit.disabled=true;
+  try{enter(await api(id==='setup'?'password':'login',data))}catch(e){error(e)}finally{submit.disabled=false}
+ }
+}
 $('#exit').onclick=()=>{api('logout').catch(()=>{});reset()};
 const labels={active:'Actif',hidden:'Masquée',removed:'Retirée',pending:'En attente',suspended:'Suspendu',confirmed:'Confirmée',expired:'Expirée',cancelled:'Annulée',canceled:'Résilié',past_due:'Impayé',refunded:'Remboursé',paid:'Payée'};
 async function save(data,question){
