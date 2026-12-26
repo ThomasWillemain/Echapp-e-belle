@@ -158,7 +158,7 @@ async function listingRow(row) {
     JOIN bookings b ON b.id=r.booking_id WHERE b.listing_id=?`).get(row.id));
   return { id: row.id, title: row.title, place: row.place, type: row.type, price: row.price_cents / 100,
     rating: review.count ? Number(review.rating).toFixed(2) : 'Nouveau', reviews: review.count,
-    tag: '', img: row.image, images: JSON.parse(row.images_json), desc: row.description, owner: owner?.name || 'Hôte' };
+    status:row.status, tag: '', img: row.image, images: JSON.parse(row.images_json), desc: row.description, owner: owner?.name || 'Hôte' };
 }
 
 async function paypalToken() {
@@ -290,22 +290,66 @@ const guides = {
     ], action:'Accéder à la création d’annonce', target:'hotes'
   }
 };
+const publisherInfo=(process.env.LEGAL_PUBLISHER_FR||'Prenium Studio, France.').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const legalPages={
+ '/mentions-legales':{label:'Mentions légales',title:'Mentions légales',intro:'Échappée belle est un service de mise en relation entre voyageurs et propriétaires de locations de vacances.',sections:[
+ ['Édition du service',publisherInfo+' Pour contacter l’éditeur, signaler un contenu ou obtenir des informations sur le service, utilisez le <a href="/contact">formulaire de contact</a>.'],
+ ['Hébergement','Render Services, Inc., 525 Brannan Street, Suite 300, San Francisco, CA 94107, États-Unis. <a href="https://render.com/contact">Contacter Render</a>. La base de données est fournie par Turso.'],
+ ['Propriété intellectuelle','Les auteurs conservent leurs droits sur les textes, photographies et illustrations. Les hôtes autorisent leur affichage sur le site pour présenter leurs annonces. Les photographies d’illustration proviennent notamment d’Unsplash. Elles ne décrivent pas un hébergement particulier.'],
+ ['Signalement','Indiquez le lien ou le titre de l’annonce, les faits précis, la date et un moyen de vous répondre. Ne transmettez aucun numéro de carte ni mot de passe. L’équipe peut masquer le contenu pendant son examen.'],
+ ['État des informations','Les coordonnées du médiateur de la consommation restent à confirmer.']
+ ]},
+ '/cgu':{label:'CGU',title:'Conditions générales d’utilisation',intro:'Version du 27 décembre 2026. Ces conditions précisent les règles du service Échappée belle pour les voyageurs et les hôtes.',sections:[
+ ['Rôle de chacun','Prenium Studio fournit les outils de publication, de messagerie et de réservation. L’hôte propose et fournit le séjour. Le contrat d’hébergement lie le voyageur à l’hôte. Vérifiez son statut professionnel ou particulier, les équipements, l’accessibilité et le prix avant tout engagement. Les protections propres aux contrats de consommation dépendent notamment du statut du prestataire.'],
+ ['Compte et sécurité','Vous devez avoir la capacité de conclure le contrat, communiquer des informations exactes et garder vos identifiants confidentiels. Signalez sans délai tout accès non autorisé. Vous pouvez demander la fermeture du compte via le formulaire de contact. Vérifiez séparément le sort des séjours en cours et de votre abonnement.'],
+ ['Publication et classement','L’hôte doit disposer du droit de louer et respecter les obligations locales, notamment les déclarations, autorisations, règles de sécurité et taxes applicables. Il précise dans son annonce son statut, la capacité réelle, les frais et les restrictions. Les photos doivent être fidèles et utilisées avec autorisation. La publication exige un abonnement actif et la validation de l’équipe. Les annonces visibles sont classées de la plus récente à la plus ancienne, puis filtrées par destination et catégorie. Aucun supplément ne permet de remonter dans le classement.'],
+ ['Abonnement des propriétaires','Le service de publication coûte 10 € par mois avec renouvellement mensuel via Stripe. Le montant et les conditions du paiement sont affichés avant validation. La souscription ne garantit aucune réservation. Depuis votre espace, choisissez Abonnement propriétaire puis Résilier mon abonnement. La résiliation est demandée pour la fin de la période payée. Les annonces cessent alors d’être visibles. La suppression d’une annonce ou la suspension du compte ne résilie pas automatiquement l’abonnement.'],
+ ['Rétractation','Si vous souscrivez l’abonnement à distance comme consommateur, vous pouvez en principe vous rétracter dans les 14 jours suivant la conclusion du contrat. Envoyez via le <a href="/retractation">formulaire de rétractation</a> ou par courrier une déclaration claire avec votre nom, votre e-mail et la date de souscription. Exemple à adapter — Je vous notifie ma rétractation de l’abonnement Échappée belle souscrit le …, au nom de …, à la date du … . Un montant proportionnel au service déjà fourni peut être dû en cas de demande expresse d’exécution anticipée dans les conditions légales. L’hébergement touristique à dates déterminées ne bénéficie pas du délai légal de rétractation de 14 jours, conformément à l’article L. 221-28, 12° du Code de la consommation.'],
+ ['Réserver et payer','Les séjours vont de 1 à 90 nuits. Le tarif par nuit est multiplié par le nombre de nuits. Vérifiez les dates, la capacité et le montant total avant validation. Lorsque le paiement est disponible, PayPal traite le règlement destiné à l’hôte connecté. Seul un séjour confirmé dans votre espace vaut confirmation de réservation. Une tentative de paiement en attente peut bloquer les dates pendant 30 minutes.'],
+ ['Annuler un séjour','Dans vos réservations, choisissez Annuler. Le délai est calculé à partir de midi UTC le jour de l’arrivée, indépendamment de l’heure de remise des clés. À partir de 168 heures de préavis, le remboursement est intégral. De 48 heures incluses à moins de 168 heures, il est de 50 %. En dessous de 48 heures, aucun remboursement contractuel n’est prévu pour le voyageur. Si l’hôte annule, le remboursement est intégral. Ces règles s’appliquent aux montants encaissés, sous réserve des droits impératifs. Les délais de crédit dépendent de PayPal et de votre banque.'],
+ ['Messages, avis et modération','Utilisez la messagerie pour organiser le séjour. Le harcèlement, les discriminations, les faux avis et les annonces trompeuses sont interdits. Un voyageur peut déposer un seul avis par réservation confirmée après la fin du séjour. Les notes contribuent à la moyenne du logement. Une annonce peut être masquée ou retirée et un compte suspendu en cas de manquement. Vous pouvez signaler une difficulté ou contester une décision via le formulaire de contact.'],
+ ['Réclamations et litiges','Contactez l’hôte pour les difficultés relatives au logement et Prenium Studio pour le fonctionnement du site ou la facturation de l’abonnement. Conservez votre référence de réservation. Après réclamation écrite infructueuse, un consommateur peut saisir gratuitement le médiateur compétent. Les droits impératifs et les voies de recours devant les juridictions compétentes restent ouverts.']
+ ]},
+ '/confidentialite':{label:'Confidentialité',title:'Politique de confidentialité',intro:'Version du 27 décembre 2026. Prenium Studio est responsable des traitements nécessaires au fonctionnement d’Échappée belle.',sections:[
+ ['Responsable du traitement',publisherInfo],
+ ['Compte et réservation','Pour exécuter le contrat ou préparer un séjour à votre demande, nous utilisons le nom, l’adresse e-mail, une empreinte sécurisée du mot de passe, les annonces, les photos, les dates, le nombre de voyageurs et les échanges utiles. Sans les informations obligatoires, la fonction correspondante ne peut pas être fournie. La consultation du catalogue reste accessible sans compte.'],
+ ['Destinataires et visibilité','L’équipe autorisée gère les comptes et les demandes. Le nom de l’hôte, les photos, la description et les notes agrégées sont publics. Les participants au séjour accèdent aux échanges et aux informations nécessaires à sa gestion. Évitez les documents d’identité, coordonnées bancaires et informations sensibles dans les annonces et messages.'],
+ ['Paiements et obligations légales','Stripe traite les abonnements. PayPal intervient pour les comptes vendeurs et les réservations lorsque ce service est activé. Nous conservons les identifiants de transaction, montants, statuts et références de remboursement nécessaires à l’exécution du service, à la gestion des litiges et aux obligations comptables. Les formulaires bancaires sont hébergés par les prestataires. Consultez les politiques de <a href="https://stripe.com/fr/privacy">Stripe</a> et de <a href="https://www.paypal.com/fr/legalhub/paypal/privacy-full">PayPal</a>.'],
+ ['Hébergement et transferts','Render héberge l’application et Turso les données. Le chargement des polices Google Fonts et des illustrations Unsplash peut communiquer à ces services votre adresse IP et des informations sur le navigateur. Certains prestataires interviennent hors de l’Espace économique européen, notamment aux États-Unis. Demandez via le formulaire de contact les pays et les garanties applicables à votre traitement.'],
+ ['Sécurité et mesure de fréquentation','Notre intérêt légitime à sécuriser et maintenir le service justifie le contrôle des tentatives de connexion et la gestion des incidents. Les compteurs de fréquentation enregistrent une date, une page et un total, sans identifiant individuel. Le tableau de bord présente les 30 derniers jours.'],
+ ['Cookies et stockage local','Le cookie eb_session permet de rester connecté pendant 14 jours au maximum. La déconnexion le supprime. Le choix de langue est enregistré dans votre navigateur sous echappeebelle_locale jusqu’à modification ou effacement. Vous pouvez effacer ces données dans les réglages du navigateur. La session administrateur dure 30 minutes au maximum.'],
+ ['Conservation','Les données de compte et de publication restent dans la base tant que le compte existe. Les demandes de fermeture et d’effacement sont traitées manuellement. Les échanges et opérations nécessaires à une réservation, à une contestation ou à une obligation légale peuvent être conservés jusqu’à son règlement ou à l’expiration du délai applicable. Les demandes envoyées par le formulaire sont conservées au maximum douze mois dans la boîte de contact.'],
+ ['Vos droits','Vous pouvez demander l’accès, la rectification, l’effacement, la limitation, la portabilité lorsque celle-ci s’applique, ou vous opposer à un traitement fondé sur l’intérêt légitime. Adressez votre demande via le formulaire de contact avec l’e-mail du compte. En cas de doute raisonnable, un justificatif adapté pourra être demandé. Vous pouvez aussi déposer une <a href="https://www.cnil.fr/fr/plaintes">réclamation auprès de la CNIL</a>.']
+ ]},
+ '/contact':{label:'Contact',title:'Contacter Prenium Studio',intro:'Pour une réclamation, une demande sur vos données ou un signalement, écrivez à l’équipe d’Échappée belle.',sections:[]}
+};
+legalPages['/retractation']={label:'Se rétracter du contrat',title:'Se rétracter du contrat',intro:'Cette démarche concerne l’abonnement hôte. Elle est distincte de la résiliation en fin de période et de l’annulation d’un hébergement.',sections:[]};
+const withdrawalForm=`<form method="post" action="/contact"><input type="hidden" name="purpose" value="withdraw"><label>Nom et prénom<input required name="name" maxlength="100" autocomplete="name"></label><label>Adresse e-mail du compte pour la réponse<input required type="email" name="email" maxlength="254"></label><label>Date de souscription ou référence de l’abonnement<input required name="reference" maxlength="150"></label><p>Je vous notifie ma rétractation du contrat d’abonnement hôte Échappée belle identifié ci-dessus. Ces informations sont utilisées pour traiter ma demande. <a href="/confidentialite">Confidentialité</a></p><button>Confirmer la rétractation</button></form>`;
+const legalLinks=Object.entries(legalPages).map(([p,g])=>`<a href="${p}">${g.label}</a>`).join(' ');
+const contactForm=`<form method="post" action="/contact"><label>Votre e-mail<input required type="email" name="email" maxlength="254"></label><label>Votre demande<textarea required name="message" minlength="8" maxlength="2500" rows="6"></textarea></label><p>Ces deux champs sont nécessaires pour vous répondre. Ne joignez aucun mot de passe ou renseignement bancaire. <a href="/confidentialite">Traitement des données et droits</a></p><button>Envoyer ma demande</button></form>`;
 const guideLinks=Object.entries(guides).map(([path,g])=>`<a href="${path}">${g.label}</a>`).join(' ');
 function guidePage(g,canonical){
   return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${g.title} | Échappée belle</title><link rel="canonical" href="${canonical}"><meta name="description" content="${g.intro}">
-<style>body{max-width:740px;margin:auto;padding:5vw 6vw;background:#f4f8f6;color:#163c46;font:17px/1.65 system-ui}a{color:#126861;font-weight:650}nav{display:flex;flex-wrap:wrap;gap:1em;font-size:14px;border-bottom:1px solid #cddfda;padding-bottom:20px}nav a:first-child{margin-right:auto;font-size:19px;text-decoration:none}h1{font-size:clamp(36px,6vw,62px);letter-spacing:-.055em;line-height:1.06;margin-bottom:16px}main>p{font-size:20px;color:#37625e}h2{font-size:22px;line-height:1.25;margin:32px 0 0}section p{margin-top:8px}main>a{display:inline-block;margin:16px 0;padding:13px 22px;color:white;background:#167b76;border-radius:28px;text-decoration:none}</style></head>
+<style>body{max-width:740px;margin:auto;padding:5vw 6vw;background:#f4f8f6;color:#163c46;font:17px/1.65 system-ui}a{color:#126861;font-weight:650}nav{display:flex;flex-wrap:wrap;gap:1em;font-size:14px;border-bottom:1px solid #cddfda;padding-bottom:20px}nav a:first-child{margin-right:auto;font-size:19px;text-decoration:none}h1{font-size:clamp(36px,6vw,62px);letter-spacing:-.055em;line-height:1.06;margin-bottom:16px}main>p{font-size:20px;color:#37625e}h2{font-size:22px;line-height:1.25;margin:32px 0 0}section p{margin-top:8px}input,textarea{width:100%;display:block;font:inherit;box-sizing:border-box;padding:12px;border:1px solid #9dbab4;border-radius:10px;margin:6px 0 20px}button{background:#167b76;color:white;border:0;border-radius:20px;padding:12px 24px;font:inherit;cursor:pointer}footer{margin-top:42px;border-top:1px solid #cddfda;padding:24px 0;display:flex;flex-wrap:wrap;gap:16px}main>a{display:inline-block;margin:16px 0;padding:13px 22px;color:white;background:#167b76;border-radius:28px;text-decoration:none}</style></head>
 <body><nav><a href="/">↗ Échappée belle</a>${guideLinks}</nav><main><h1>${g.title}</h1><p>${g.intro}</p>
 ${g.sections.map(([title,body])=>`<section><h2>${title}</h2><p>${body}</p></section>`).join('')}
-<a href="/#${g.target}">${g.action} ↗</a></main></body></html>`;
+${g===legalPages['/retractation']?withdrawalForm:g===legalPages['/contact']?contactForm:g.target?`<a href="/#${g.target}">${g.action} ↗</a>`:'<a href="/contact">Contacter l’équipe ↗</a>'}</main><footer>${legalLinks}</footer></body></html>`;
 }
 
 await db.exec(`
 CREATE TABLE IF NOT EXISTS suspended(user_id TEXT PRIMARY KEY, since TEXT);
 CREATE TABLE IF NOT EXISTS homepage(id INTEGER PRIMARY KEY, title TEXT, intro TEXT, host TEXT);
+CREATE TABLE IF NOT EXISTS enquiries(id TEXT PRIMARY KEY,email TEXT,message TEXT,created_at TEXT);
 CREATE TABLE IF NOT EXISTS views(day TEXT, path TEXT, hits INTEGER, PRIMARY KEY(day,path));
 `);
 await db.exec('CREATE TABLE IF NOT EXISTS admin_identity(id INTEGER PRIMARY KEY CHECK(id=1),email TEXT NOT NULL,salt TEXT NOT NULL,digest TEXT NOT NULL)');
+async function cleanRecords(){
+ await db.prepare("DELETE FROM enquiries WHERE created_at<strftime('%Y-%m-%dT%H:%M:%fZ','now','-12 months')").run();
+ await db.prepare('DELETE FROM sessions WHERE expires_at<?').run(Date.now());
+}
+await cleanRecords();
+setInterval(()=>cleanRecords().catch(()=>console.warn('Nettoyage à reprendre')),86400000).unref();
 const adminSessions=new Map();
 let loginAttempts=[];
 const adminDigest=async(password,salt)=>Buffer.from(await scrypt(password,salt,64,{N:131072,r:8,p:1,maxmem:192*1024*1024}));
@@ -397,6 +441,7 @@ async function adminRoute(req,res,path){
   }
   if(tab==='photos')return ok(JSON.parse((await db.prepare("SELECT images_json FROM listings WHERE id=?").get(id))?.images_json||'[]'));
   const sql={
+    contact:'SELECT created_at réception,email,message FROM enquiries ORDER BY created_at DESC',
     users:`SELECT u.id,u.name nom,u.email,CASE WHEN u.paypal_merchant_id IS NOT NULL OR EXISTS(SELECT 1 FROM listings WHERE owner_id=u.id) OR EXISTS(SELECT 1 FROM subscriptions WHERE user_id=u.id) THEN 'Hôte' ELSE 'Voyageur' END profil, CASE WHEN s.user_id IS NULL THEN 'active' ELSE 'suspended' END status,u.created_at inscription FROM users u LEFT JOIN suspended s ON s.user_id=u.id ORDER BY u.created_at DESC`,
     listings:`SELECT l.id,l.title logement,l.place lieu,u.email propriétaire,l.price_cents tarif,l.status,l.description,json_array_length(l.images_json) photos FROM listings l JOIN users u ON u.id=l.owner_id ORDER BY (l.status='pending') DESC,l.created_at DESC`,
     bookings:`SELECT b.id,l.title logement,g.email voyageur,h.email propriétaire,b.starts_on arrivée,b.ends_on départ,b.guests personnes,b.total_cents montant,b.status FROM bookings b JOIN listings l ON b.listing_id=l.id JOIN users g ON g.id=b.guest_id JOIN users h ON h.id=b.owner_id ORDER BY b.created_at DESC`,
@@ -422,7 +467,7 @@ const adminHtml=`<!doctype html><html lang="fr"><meta charset="utf-8"><meta name
 <p>Utilisez au moins 15 caractères et un mot de passe unique.</p><button type="submit">Enregistrer et ouvrir le tableau de bord</button> <button type="button" id="skip">Continuer sans modifier</button></form>
 <section id="desk" hidden><nav></nav><h1 id="heading"></h1><div id="view"></div></section></main>
 <script nonce="NONCE_TOKEN">
-const $=s=>document.querySelector(s), view=$('#view'), msg=$('#msg'),tabs={stats:'Vue d’ensemble',users:'Comptes',listings:'Annonces',bookings:'Réservations',stripe:'Stripe',paypal:'PayPal',copy:'Contenus'};
+const $=s=>document.querySelector(s), view=$('#view'), msg=$('#msg'),tabs={stats:'Vue d’ensemble',users:'Comptes',listings:'Annonces',bookings:'Réservations',stripe:'Stripe',paypal:'PayPal',contact:'Contact',copy:'Contenus'};
 let token='',tab='stats',page=0,serial=0,timer;
 function el(tag,parent,text){const n=document.createElement(tag);if(text!=null)n.textContent=text;parent.append(n);return n}
 function button(p,t,fn){const b=el('button',p,t);b.onclick=fn;return b}
@@ -489,7 +534,7 @@ async function load(next,p=0){
  const f=el('form',view);el('p',f,'Accueil en français · Effacez un champ pour retrouver le texte initial.');
  for(const [k,label] of Object.entries({title:'Titre principal',intro:'Présentation',host:'Invitation aux propriétaires'})){const a=el('textarea',el('label',f,label));a.name=k;a.maxLength=k==='title'?90:350;a.rows=3;a.value=d[k]||''}
  el('button',f,'Publier sur le site').type='submit';f.onsubmit=e=>{e.preventDefault();save({action:'copy',...Object.fromEntries(new FormData(f))},'Publier ces textes sur la page d’accueil ?')};return}
- el('p',view,({users:'La suspension ne résilie pas un abonnement.',listings:'Une annonce validée nécessite un abonnement actif pour être visible.',stripe:'Abonnements synchronisés avec Stripe. Une résiliation en fin de période laisse l’accès actif jusqu’à échéance.',paypal:'Commandes, encaissements et remboursements enregistrés pour les réservations.',bookings:'Historique des séjours et état des réservations.'})[tab]);
+ el('p',view,({contact:'Demandes reçues. Répondez à l’adresse indiquée depuis votre messagerie professionnelle.',users:'La suspension ne résilie pas un abonnement.',listings:'Une annonce validée nécessite un abonnement actif pour être visible.',stripe:'Abonnements synchronisés avec Stripe. Une résiliation en fin de période laisse l’accès actif jusqu’à échéance.',paypal:'Commandes, encaissements et remboursements enregistrés pour les réservations.',bookings:'Historique des séjours et état des réservations.'})[tab]);
  table(d.rows,['users','listings','stripe'].includes(tab));const bar=el('div',view);bar.className='bar';if(page)button(bar,'← Précédent',()=>load(tab,page-1));button(bar,'Actualiser',()=>load(tab,page));if(d.more)button(bar,'Suivant →',()=>load(tab,page+1))
  }catch(e){if(seq===serial){view.replaceChildren();error(e)}}
 }
@@ -503,6 +548,28 @@ async function route(req, res) {
     db.prepare("INSERT INTO views VALUES(date('now'),?,1) ON CONFLICT(day,path) DO UPDATE SET hits=hits+1").run(path).catch?.(()=>{});
   }
   const origin='https://echappee-belle.onrender.com';
+  if(path==='/contact'&&req.method==='POST'){
+    if(req.headers.origin!==new URL(BASE_URL).origin||!req.headers['content-type']?.startsWith('application/x-www-form-urlencoded'))throw fail(403,'Formulaire requis.');
+    const form=new URLSearchParams(await rawBody(req));
+    const email=(form.get('email')||'').trim().toLowerCase(),withdraw=form.get('purpose')==='withdraw';
+    const name=(form.get('name')||'').trim(),reference=(form.get('reference')||'').trim();
+    if(withdraw&&(!name||!reference||name.length>100||reference.length>150))throw fail(400,'Nom et référence requis.');
+    const message=withdraw?'Rétractation de l’abonnement hôte — '+name+' — '+reference:(form.get('message')||'').trim();
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254||message.length<8||message.length>2500)throw fail(400,'Vérifiez votre adresse et la longueur du message.');
+    const receipt=randomBytes(15).toString('hex'),sent=nowIso();
+    const inserted=await db.prepare("INSERT INTO enquiries SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM enquiries WHERE email=? AND created_at>?)<5").run(receipt,email,message,sent,email,new Date(Date.now()-3600000).toISOString());
+    if(!inserted.changes)throw fail(429,'Limite de demandes atteinte. Réessayez dans une heure.');
+    if(withdraw){
+      res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8','Content-Disposition':'attachment; filename="retractation.txt"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+      return res.end(['Échappée belle • Accusé de réception',sent,receipt,email,message,'Votre demande est enregistrée pour traitement par Prenium Studio.'].join('\n'));
+    }
+    res.writeHead(303,{Location:'/contact/merci'});return res.end();
+  }
+  if((Object.hasOwn(legalPages,path)||path==='/contact/merci')&&['GET','HEAD'].includes(req.method)){
+    const page=legalPages[path]||{title:'Demande enregistrée',intro:'Votre message est disponible dans l’espace de gestion de Prenium Studio.',sections:[],target:'accueil',action:'Retour à l’accueil'};
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",'X-Robots-Tag':'noindex, follow'});
+    return res.end(guidePage(page,origin+path));
+  }
   if(Object.hasOwn(guides,path) && ['GET','HEAD'].includes(req.method)){
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
     return res.end(guidePage(guides[path],origin+path));
@@ -655,12 +722,12 @@ async function route(req, res) {
     if (!listing.paypal_merchant_id) throw fail(503, 'Le propriétaire doit connecter son compte vendeur PayPal avant de recevoir une réservation.', 'SELLER_NOT_ONBOARDED');
     if (process.env.PAYPAL_MARKETPLACE_APPROVED !== 'true' || !process.env.PAYPAL_BN_CODE || !process.env.PAYPAL_PLATFORM_MERCHANT_ID || !process.env.PAYPAL_WEBHOOK_ID) throw fail(503, 'Les paiements avec versement automatique attendent l’approbation PayPal de la plateforme et la configuration des notifications.', 'MARKETPLACE_NOT_READY');
     const start = String(data.start || ''); const end = String(data.end || '');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || end <= start || start < new Date().toISOString().slice(0,10)) throw fail(400, 'Choisissez des dates valides.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || end <= start || start < new Date().toISOString().slice(0,10) || ![start,end].every(d=>Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d)) throw fail(400, 'Choisissez des dates valides.');
     (await db.prepare("UPDATE bookings SET status='expired' WHERE status='pending' AND created_at<?").run(new Date(Date.now()-30*60*1000).toISOString()));
     const overlap = (await db.prepare(`SELECT id FROM bookings WHERE listing_id=? AND status IN ('pending','confirmed') AND starts_on<? AND ends_on>?`).get(listing.id,end,start));
     if (overlap) throw fail(409, 'Ces dates ne sont plus disponibles.');
     const nights = Math.round((Date.parse(`${end}T00:00:00Z`)-Date.parse(`${start}T00:00:00Z`))/86400000);
-    const guests = Math.max(1,Math.min(16,Number(data.guests)||1)); const total = nights*listing.price_cents;
+    const guests = Number(data.guests); if(!Number.isInteger(guests)||guests<1||guests>16)throw fail(400,"Nombre de voyageurs invalide."); const total = nights*listing.price_cents;
     if (nights < 1 || nights > 90) throw fail(400,'La durée du séjour doit être comprise entre 1 et 90 nuits.');
     const id = randomBytes(12).toString('hex');
     const percent = bookingFee;
@@ -709,7 +776,7 @@ async function route(req, res) {
     if(!['pending','confirmed'].includes(b.status))throw fail(409,'Cette réservation ne peut plus être annulée.');
     const days=(Date.parse(`${b.starts_on}T12:00:00Z`)-Date.now())/86400000;
     const rate=byOwner?1:(days>=7?1:days>=2?0.5:0);
-    const refund=Math.round(b.total_cents*rate);
+    const refund=b.capture_id?Math.round(b.total_cents*rate):0;
     if(b.capture_id&&refund>0){
       const feeRefund=Math.min(b.platform_fee_cents,Math.round(b.platform_fee_cents*rate));
       const result=await paypalApi(`/v2/payments/captures/${encodeURIComponent(b.capture_id)}/refund`,'POST',
@@ -718,7 +785,7 @@ async function route(req, res) {
     }else{
       (await db.prepare("UPDATE bookings SET status='cancelled',refund_cents=0,cancelled_at=? WHERE id=?").run(nowIso(),b.id));
     }
-    return json(res,200,{ok:true,refund:refund/100,percent:Math.round(rate*100)});
+    return json(res,200,{ok:true,refund:refund/100,percent:b.capture_id?Math.round(rate*100):0});
   }
   if (req.method === 'GET' && path === '/api/messages') {
     const s=await requireSession(req);
@@ -763,7 +830,10 @@ async function route(req, res) {
       if(orderId)(await db.prepare("UPDATE bookings SET status='cancelled',cancelled_at=? WHERE paypal_order_id=? AND status='pending'").run(nowIso(),orderId));
     }
     if(event.event_type==='PAYMENT.CAPTURE.REFUNDED'&&resource.id){
-      (await db.prepare("UPDATE bookings SET status='cancelled',refund_id=?,refund_cents=total_cents,cancelled_at=? WHERE capture_id=?").run(event.id,nowIso(),resource.id));
+      const captureId=resource.supplementary_data?.related_ids?.capture_id||resource.links?.find(l=>l.rel==='up')?.href?.split('/').pop();
+      const cents=Math.round(Number(resource.amount?.value)*100);
+      if(captureId&&resource.amount?.currency_code==='EUR'&&Number.isSafeInteger(cents)&&cents>0)
+        await db.prepare("UPDATE bookings SET status='cancelled',refund_id=?,refund_cents=?,cancelled_at=? WHERE capture_id=? AND refund_cents=0 AND total_cents>=?").run(resource.id,cents,nowIso(),captureId,cents);
     }
     (await db.prepare('INSERT INTO webhook_events(id,received_at) VALUES(?,?)').run(event.id,nowIso()));
     return json(res,200,{ok:true});
