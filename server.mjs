@@ -131,7 +131,7 @@ async function currentSession(req) {
   const raw = getCookie(req, 'eb_session');
   if (!raw) return null;
   const row = (await db.prepare(`SELECT s.token_hash, s.csrf, s.expires_at, u.id, u.email, u.name
-    FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?`).get(hash(raw)));
+    FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND u.id NOT IN (SELECT user_id FROM suspended)`).get(hash(raw)));
   if (!row || row.expires_at < Date.now()) {
     if (row) (await db.prepare('DELETE FROM sessions WHERE token_hash=?').run(row.token_hash));
     return null;
@@ -300,9 +300,150 @@ ${g.sections.map(([title,body])=>`<section><h2>${title}</h2><p>${body}</p></sect
 <a href="/#${g.target}">${g.action} ↗</a></main></body></html>`;
 }
 
+await db.exec(`
+CREATE TABLE IF NOT EXISTS suspended(user_id TEXT PRIMARY KEY, since TEXT);
+CREATE TABLE IF NOT EXISTS homepage(id INTEGER PRIMARY KEY, title TEXT, intro TEXT, host TEXT);
+CREATE TABLE IF NOT EXISTS views(day TEXT, path TEXT, hits INTEGER, PRIMARY KEY(day,path));
+`);
+const adminSessions=new Map();
+const adminKey=process.env.EB_ADMIN_KEY||'';
+const adminPages=['/','/sejours','/devenir-hote'];
+const escapeCopy=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+async function adminRoute(req,res,path){
+  res.setHeader('X-Robots-Tag','noindex, nofollow');
+  res.setHeader('Cache-Control','no-store');
+  res.setHeader('Referrer-Policy','no-referrer');
+  if(path==='/admin' && req.method==='GET'){
+    const nonce=randomBytes(20).toString('hex');
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; script-src 'nonce-"+nonce+"'; img-src data: https:; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"});
+    return res.end(adminHtml.replace('NONCE_TOKEN',nonce));
+  }
+  if(req.method!=='POST'||req.headers.origin!==new URL(BASE_URL).origin||req.headers['content-type']!=='application/json')throw fail(403,'Requête refusée.');
+  const ok=value=>json(res,200,value);
+  for(const [k,t] of adminSessions)if(t<=Date.now())adminSessions.delete(k);
+  if(path==='/admin/login'){
+    const {key}=await body(req);
+    if(adminKey.length<40||typeof key!=='string'||!timingSafeEqual(Buffer.from(hash(key)),Buffer.from(hash(adminKey))))throw fail(401,'Clé invalide ou accès non configuré.');
+    const token=randomBytes(32).toString('hex');
+    adminSessions.set(hash(token),Date.now()+1800000);
+    return ok({token});
+  }
+  const session=hash((req.headers.authorization||'').replace(/^Bearer /,''));
+  if(!adminSessions.has(session))throw fail(401,'Reconnectez-vous.');
+  if(path==='/admin/logout'){adminSessions.delete(session);return ok({});}
+  const {tab,id,action,title,intro,host,page}=await body(req);
+  if(path==='/admin/save'){
+    if(action==='copy'){
+      const fields=[title,intro,host];
+      if(!fields.every((v,i)=>typeof v==='string'&&v.length<=[90,350,350][i]))throw fail(400,'Texte trop long.');
+      await db.prepare('INSERT OR REPLACE INTO homepage VALUES(1,?,?,?)').run(...fields.map(v=>v.trim()));
+    }else if(['suspend','resume'].includes(action)){
+      if(action==='suspend'){
+        await db.prepare('INSERT OR REPLACE INTO suspended SELECT id,? FROM users WHERE id=?').run(nowIso(),id);
+        await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+      }else await db.prepare('DELETE FROM suspended WHERE user_id=?').run(id);
+    }else if(['active','hidden','removed'].includes(action)){
+      await db.prepare('UPDATE listings SET status=? WHERE id=?').run(action,id);
+    }else if(action==='cancel'){
+      const sub=await db.prepare("SELECT paypal_id FROM subscriptions WHERE id=? AND status='active'").get(id);
+      if(!/^sub_[a-zA-Z0-9]+$/.test(sub?.paypal_id))throw fail(409,'Abonnement indisponible.');
+      const result=await stripe('subscriptions/'+sub.paypal_id,{cancel_at_period_end:'true'});
+      if(!result.cancel_at_period_end)throw fail(409,'Résiliation non confirmée.');
+      return ok({message:'Stripe confirme la résiliation en fin de période.'});
+    }else throw fail(400,'Action inconnue.');
+    return ok({message:'Modification enregistrée.'});
+  }
+  if(path!=='/admin/data')throw fail(404,'Page inconnue.');
+  if(tab==='copy')return ok(await db.prepare('SELECT title,intro,host FROM homepage WHERE id=1').get()||{});
+  if(tab==='stats'){
+    const [counts,views]=await Promise.all([
+      db.prepare("SELECT (SELECT count(*) FROM users) comptes,(SELECT count(*) FROM listings WHERE status='pending') attente,(SELECT count(*) FROM bookings) réservations,(SELECT count(*) FROM subscriptions WHERE status='active') abonnements").get(),
+      db.prepare("SELECT day jour,path page,hits vues FROM views WHERE day>=date('now','-29 days') ORDER BY day DESC,path").all()
+    ]);
+    return ok({counts,views});
+  }
+  if(tab==='photos')return ok(JSON.parse((await db.prepare("SELECT images_json FROM listings WHERE id=?").get(id))?.images_json||'[]'));
+  const sql={
+    users:`SELECT u.id,u.name nom,u.email,CASE WHEN u.paypal_merchant_id IS NOT NULL OR EXISTS(SELECT 1 FROM listings WHERE owner_id=u.id) OR EXISTS(SELECT 1 FROM subscriptions WHERE user_id=u.id) THEN 'Hôte' ELSE 'Voyageur' END profil, CASE WHEN s.user_id IS NULL THEN 'active' ELSE 'suspended' END status,u.created_at inscription FROM users u LEFT JOIN suspended s ON s.user_id=u.id ORDER BY u.created_at DESC`,
+    listings:`SELECT l.id,l.title logement,l.place lieu,u.email propriétaire,l.price_cents tarif,l.status,l.description,json_array_length(l.images_json) photos FROM listings l JOIN users u ON u.id=l.owner_id ORDER BY (l.status='pending') DESC,l.created_at DESC`,
+    bookings:`SELECT b.id,l.title logement,g.email voyageur,h.email propriétaire,b.starts_on arrivée,b.ends_on départ,b.guests personnes,b.total_cents montant,b.status FROM bookings b JOIN listings l ON b.listing_id=l.id JOIN users g ON g.id=b.guest_id JOIN users h ON h.id=b.owner_id ORDER BY b.created_at DESC`,
+    stripe:`SELECT s.id,u.email,s.paypal_id référence,s.status,s.updated_at actualisation FROM subscriptions s JOIN users u ON u.id=s.user_id WHERE s.paypal_id LIKE 'sub_%' ORDER BY s.updated_at DESC`,
+    paypal:`SELECT b.id,l.title logement,h.email propriétaire,b.paypal_order_id commande,b.capture_id capture,b.total_cents montant,b.refund_cents remboursé,b.refund_id remboursement,b.status FROM bookings b JOIN listings l ON b.listing_id=l.id JOIN users h ON h.id=b.owner_id WHERE b.paypal_order_id IS NOT NULL ORDER BY b.created_at DESC`
+  };
+  if(!Object.hasOwn(sql,tab)||!Number.isSafeInteger(page)||page<0||page>100000)throw fail(400,'Vue inconnue.');
+  const rows=await db.prepare(sql[tab]+' LIMIT 51 OFFSET ?').all(page*50);
+  return ok({rows:rows.slice(0,50),more:rows.length>50});
+}
+
+const adminHtml=`<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Administration · Échappée belle</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f7f5;color:#163c46;font:15px/1.5 system-ui}header{background:#113e43;color:white;padding:22px 5%;display:flex;align-items:center;justify-content:space-between}strong{font-size:21px;letter-spacing:-.7px}main{width:90%;max-width:1340px;margin:36px auto}h1{font-size:clamp(28px,4vw,44px);line-height:1.12;letter-spacing:-.05em}h2{font-size:20px}button,input,textarea{font:inherit;padding:11px 15px;border-radius:10px;border:1px solid #d5e5e0;background:white;color:inherit}button{cursor:pointer;font-weight:600;color:#145850;font-size:14px}button:hover,button.on,button[type=submit]{background:#126e66;color:white}button:disabled{opacity:.55}input,textarea{width:100%;margin:7px 0 18px}form,.panel,article{background:white;border:1px solid #dae7e3;border-radius:18px;padding:clamp(16px,3vw,34px)}form{max-width:680px}#login{margin:10vh auto;max-width:465px}nav,.bar{display:flex;flex-wrap:wrap;gap:7px}nav{border-bottom:1px solid #d5e5e0;padding-bottom:20px}.panel{padding:0;overflow:auto;margin:18px 0}table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:14px;border-bottom:1px solid #e6eeea;min-width:100px;max-width:350px;overflow-wrap:anywhere}th,small{font-size:12px;letter-spacing:.07em;text-transform:uppercase}th{background:#e2eee9}td button{margin:3px;padding:7px}p{color:#48676b}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px}article b{display:block;font-size:32px;color:#126e66}#msg{color:#98420b;font-weight:600}a{color:#126e66;margin-right:8px}header span{color:#aedbd2;margin-left:12px}@media(max-width:600px){header span{display:none}main{margin-top:20px}td{min-width:130px}}
+</style>
+<header><div><strong>↗ Échappée belle</strong><span>Administration</span></div><button hidden id="exit">Déconnexion</button></header>
+<main><p id="msg" role="status"></p><form id="login"><small>Prenium Studio</small><h1>Accès privé</h1><label>Clé d’administration<input type="password" id="secret" autocomplete="current-password" required></label><button type="submit">Se connecter →</button><p>La session se termine après 30 minutes ou au rechargement de la page.</p></form><section id="desk" hidden><nav></nav><h1 id="heading"></h1><div id="view"></div></section></main>
+<script nonce="NONCE_TOKEN">
+const $=s=>document.querySelector(s), view=$('#view'), msg=$('#msg'),tabs={stats:'Vue d’ensemble',users:'Comptes',listings:'Annonces',bookings:'Réservations',stripe:'Stripe',paypal:'PayPal',copy:'Contenus'};
+let token='',tab='stats',page=0,serial=0,timer;
+function el(tag,parent,text){const n=document.createElement(tag);if(text!=null)n.textContent=text;parent.append(n);return n}
+function button(p,t,fn){const b=el('button',p,t);b.onclick=fn;return b}
+function reset(){clearTimeout(timer);token='';serial++;view.replaceChildren();$('#desk').hidden=$('#exit').hidden=true;$('#login').hidden=false;msg.textContent=''}
+async function api(path,data={}){
+ const r=await fetch('/admin/'+path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(data)});
+ const j=await r.json();if(!r.ok){if(r.status===401)reset();throw Error(j.error)}return j
+}
+function error(e){msg.textContent=e.message}
+$('#login').onsubmit=async e=>{e.preventDefault();const key=$('#secret').value;$('#secret').value='';try{token=(await api('login',{key})).token;timer=setTimeout(reset,1800000);$('#login').hidden=true;$('#desk').hidden=$('#exit').hidden=false;load('stats')}catch(e){error(e)}};
+$('#exit').onclick=()=>{api('logout').catch(()=>{});reset()};
+const labels={active:'Actif',hidden:'Masquée',removed:'Retirée',pending:'En attente',suspended:'Suspendu',confirmed:'Confirmée',expired:'Expirée',cancelled:'Annulée',canceled:'Résilié',past_due:'Impayé',refunded:'Remboursé',paid:'Payée'};
+async function save(data,question){
+ if(question&&!confirm(question))return;
+ try{const res=await api('save',data);await load(tab,page);msg.textContent=res.message}catch(e){error(e)}
+}
+function table(rows,actions=false){
+ if(!rows.length){el('p',view,'Aucun élément à afficher.');return}
+ const box=el('div',view);box.className='panel';const t=el('table',box),tr=el('tr',t);
+ const keys=Object.keys(rows[0]).filter(k=>k!=='id'||['paypal','bookings'].includes(tab));
+ for(const k of keys)el('th',tr,k==='images_json'?'Photos':k==='status'?'État':k);
+ if(actions)el('th',tr,'Actions');
+ for(const r of rows){
+ const row=el('tr',t);
+ for(const k of keys){
+ const cell=el('td',row),v=r[k];
+ if(k==='photos'){if(v)button(cell,'Voir ('+v+')',async()=>{try{const photos=await api('data',{tab:'photos',id:r.id});cell.replaceChildren();for(const url of photos)if(/^(https:\\/\\/|data:image\\/)/i.test(url)){const image=el('img',cell);image.width=200;image.alt=r.logement;image.src=url}}catch(e){error(e)}});continue}
+ cell.textContent=['montant','remboursé','tarif'].includes(k)?(v/100).toLocaleString('fr-FR',{style:'currency',currency:'EUR'}):k==='status'?labels[v]||v:v??'—'
+ }
+ if(!actions)continue;
+ const td=el('td',row),act=(a,label,q)=>button(td,label,()=>save({action:a,id:r.id},q+' — '+(r.logement||r.email)+' ?'));
+ if(tab==='users')r.status==='active'?act('suspend','Suspendre','Bloquer les connexions et masquer les annonces sans interrompre la facturation'):act('resume','Réactiver','Rétablir l’accès');
+ if(tab==='listings'){if(r.status!=='active')act('active',r.status==='removed'?'Restaurer':'Valider','Autoriser la publication');if(r.status==='active')act('hidden','Masquer','Masquer cette annonce');if(r.status!=='removed')act('removed','Retirer','Retirer cette annonce en conservant les réservations')}
+ if(tab==='stripe'){if(/^sub_[a-zA-Z0-9]+$/.test(r.référence)){const a=el('a',td,'Ouvrir Stripe');a.href='https://dashboard.stripe.com/subscriptions/'+r.référence;a.target='_blank';a.rel='noopener noreferrer'}if(r.status==='active')act('cancel','Résilier','Demander à Stripe de résilier '+r.référence+' en fin de période payée')}
+ }
+}
+async function load(next,p=0){
+ const seq=++serial;tab=next;page=p;msg.textContent='';$('nav').replaceChildren();
+ for(const [k,v] of Object.entries(tabs))button($('nav'),v,()=>load(k)).className=k===tab?'on':'';
+ $('#heading').textContent=tabs[tab];view.textContent='Chargement…';
+ try{const d=await api('data',{tab,page});if(seq!==serial)return;view.replaceChildren();
+ if(tab==='stats'){
+ const cards=el('div',view);cards.className='cards';for(const [k,v] of Object.entries({...d.counts,'pages vues':d.views.reduce((n,r)=>n+r.vues,0)})){const c=el('article',cards);el('small',c,k==='attente'?'À valider':k);el('b',c,v)}
+ el('h2',view,'Fréquentation sur 30 jours');el('p',view,'Pages publiques demandées depuis la mise en service du compteur, robots inclus. Jours en UTC.');table(d.views);return}
+ if(tab==='copy'){
+ const f=el('form',view);el('p',f,'Accueil en français · Effacez un champ pour retrouver le texte initial.');
+ for(const [k,label] of Object.entries({title:'Titre principal',intro:'Présentation',host:'Invitation aux propriétaires'})){const a=el('textarea',el('label',f,label));a.name=k;a.maxLength=k==='title'?90:350;a.rows=3;a.value=d[k]||''}
+ el('button',f,'Publier sur le site').type='submit';f.onsubmit=e=>{e.preventDefault();save({action:'copy',...Object.fromEntries(new FormData(f))},'Publier ces textes sur la page d’accueil ?')};return}
+ el('p',view,({users:'La suspension ne résilie pas un abonnement.',listings:'Une annonce validée nécessite un abonnement actif pour être visible.',stripe:'Abonnements synchronisés avec Stripe. Une résiliation en fin de période laisse l’accès actif jusqu’à échéance.',paypal:'Commandes, encaissements et remboursements enregistrés pour les réservations.',bookings:'Historique des séjours et état des réservations.'})[tab]);
+ table(d.rows,['users','listings','stripe'].includes(tab));const bar=el('div',view);bar.className='bar';if(page)button(bar,'← Précédent',()=>load(tab,page-1));button(bar,'Actualiser',()=>load(tab,page));if(d.more)button(bar,'Suivant →',()=>load(tab,page+1))
+ }catch(e){if(seq===serial){view.replaceChildren();error(e)}}
+}
+window.addEventListener('pagehide',reset)
+</script></html>`;
 async function route(req, res) {
   const url = new URL(req.url, BASE_URL);
   const path = url.pathname;
+  if(path==='/admin'||path.startsWith('/admin/'))return adminRoute(req,res,path);
+  if(req.method==='GET'&&adminPages.includes(path)){
+    db.prepare("INSERT INTO views VALUES(date('now'),?,1) ON CONFLICT(day,path) DO UPDATE SET hits=hits+1").run(path).catch?.(()=>{});
+  }
   const origin='https://echappee-belle.onrender.com';
   if(Object.hasOwn(guides,path) && ['GET','HEAD'].includes(req.method)){
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
@@ -317,6 +458,10 @@ async function route(req, res) {
   if(path==='/' && ['GET','HEAD'].includes(req.method)){
     let html=await readFile(resolve(PUBLIC_DIR,'index.html'),'utf8');
     html=html.replace('<div class="footer-links">','<div class="footer-links" style="flex-wrap:wrap">'+guideLinks);
+    const copy=await db.prepare('SELECT * FROM homepage WHERE id=1').get();
+    if(copy?.title)html=html.replace(/<h1 class="serif">.*?<\/h1>/,()=>'<h1 class="serif">'+escapeCopy(copy.title)+'</h1>');
+    if(copy?.intro)html=html.replace(/<\/h1><p>.*?<\/p>/,()=>'</h1><p>'+escapeCopy(copy.intro)+'</p>');
+    if(copy?.host)html=html.replace(/(<section class="host-banner".*?<p>).*?<\/p>/,(_,start)=>start+escapeCopy(copy.host)+'</p>');
     const google=process.env.GOOGLE_SITE_VERIFICATION;
     if(google&&/^[\w-]+$/.test(google))html=html.replace('</head>','<meta name="google-site-verification" content="'+google+'"></head>');
     if(!remote)html=html.replace('<body>','<body><aside style="background:#143f40;color:white;text-align:center;padding:9px;font:14px system-ui">Démo gratuite · Données temporaires · Paiements désactivés · Utilisez des données fictives</aside>');
@@ -367,7 +512,7 @@ async function route(req, res) {
     return json(res, 200, { ok: true }, { 'Set-Cookie': cookie('', 0) });
   }
   if (req.method === 'GET' && path === '/api/listings') {
-    const rows = (await db.prepare(`SELECT l.* FROM listings l WHERE l.status='active' AND
+    const rows = (await db.prepare(`SELECT l.* FROM listings l WHERE l.status='active' AND l.owner_id NOT IN (SELECT user_id FROM suspended) AND
       (SELECT status FROM subscriptions WHERE user_id=l.owner_id ORDER BY (status='active') DESC, updated_at DESC LIMIT 1)='active'
       ORDER BY l.created_at DESC`).all());
     return json(res, 200, { listings: await Promise.all(rows.map(listingRow)) });
@@ -393,8 +538,8 @@ async function route(req, res) {
     if (title.length < 3 || place.length < 2 || !allowedTypes.has(type) || !Number.isFinite(price) || price < 1 || price > 10000 || description.length < 20) throw fail(400, 'Vérifiez le titre, le lieu, le type, le prix et la description.');
     if (images.some(x => typeof x !== 'string' || x.length > 3_000_000 || (!x.startsWith('data:image/') && !/^https:\/\//.test(x)))) throw fail(400, 'Une photo a un format ou une taille non valide.');
     const id = randomBytes(12).toString('hex');
-    (await db.prepare(`INSERT INTO listings(id,owner_id,title,place,type,price_cents,description,image,images_json,created_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?)`).run(id,s.id,title,place,type,Math.round(price*100),description,images[0]||'',JSON.stringify(images),nowIso()));
+    (await db.prepare(`INSERT INTO listings(id,owner_id,title,place,type,price_cents,description,image,images_json,created_at,status)
+      VALUES(?,?,?,?,?,?,?,?,?,?,'pending')`).run(id,s.id,title,place,type,Math.round(price*100),description,images[0]||'',JSON.stringify(images),nowIso()));
     (await db.prepare('UPDATE listings SET paypal_merchant_id=? WHERE id=?').run(seller?.paypal_merchant_id||null,id));
     return json(res, 201, { listing: await listingRow((await db.prepare('SELECT * FROM listings WHERE id=?').get(id))) });
   }
@@ -445,7 +590,7 @@ async function route(req, res) {
   }
   if (req.method === 'POST' && path === '/api/bookings') {
     const s = await requireSession(req); const data = await body(req);
-    const listing = (await db.prepare(`SELECT l.* FROM listings l WHERE l.id=? AND l.status='active' AND
+    const listing = (await db.prepare(`SELECT l.* FROM listings l WHERE l.id=? AND l.status='active' AND l.owner_id NOT IN (SELECT user_id FROM suspended) AND
       (SELECT status FROM subscriptions WHERE user_id=l.owner_id ORDER BY (status='active') DESC, updated_at DESC LIMIT 1)='active'`).get(String(data.listingId || '')));
     if (!listing) throw fail(404, 'Ce logement n’est plus disponible.');
     if (listing.owner_id === s.id) throw fail(400, 'Vous ne pouvez pas réserver votre propre logement.');
@@ -569,6 +714,7 @@ async function route(req, res) {
 }
 
 async function createSession(res,userId,user) {
+  if(await db.prepare('SELECT 1 FROM suspended WHERE user_id=?').get(userId))throw fail(403,'Compte suspendu.');
   const raw=randomBytes(32).toString('base64url');const csrf=randomBytes(24).toString('base64url');const expires=Date.now()+SESSION_TTL_MS;
   (await db.prepare('INSERT INTO sessions(token_hash,csrf,user_id,expires_at) VALUES(?,?,?,?)').run(hash(raw),csrf,userId,expires));
   return json(res,200,{user,csrf,subscription:await subscriptionStatus(userId)},{'Set-Cookie':cookie(raw,Math.floor(SESSION_TTL_MS/1000))});
