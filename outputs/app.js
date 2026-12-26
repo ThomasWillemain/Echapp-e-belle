@@ -1,0 +1,164 @@
+let currentUser = null;
+let csrfToken = null;
+let currentSubscription = 'inactive';
+let paypalSellerConnected = false;
+let listingCache = [];
+let filter = 'Tous';
+const esc = (value = '') => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+async function api(path, options = {}) {
+  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+  if (csrfToken && options.method && options.method !== 'GET') headers['X-CSRF-Token'] = csrfToken;
+  const response = await fetch(path, { ...options, headers, credentials: 'same-origin' });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(payload.error || 'Une erreur est survenue.');
+    error.code = payload.code;
+    error.status = response.status;
+    throw error;
+  }
+  if (payload.csrf) csrfToken = payload.csrf;
+  return payload;
+}
+const post = (path, data) => api(path, { method: 'POST', body: JSON.stringify(data) });
+
+function stays() { return listingCache; }
+function render() {
+  const query = document.getElementById('searchPlace')?.value?.trim().toLocaleLowerCase() || '';
+  const items = stays().filter(s => (filter === 'Tous' || s.type === filter) &&
+    (!query || `${s.place} ${s.title} ${s.type}`.toLocaleLowerCase().includes(query)));
+  const grid = document.getElementById('stayGrid');
+  if (!items.length) {
+    grid.innerHTML = '<div class="empty">Aucun logement publié pour le moment. Revenez bientôt découvrir de nouvelles adresses.</div>';
+    grid.style.gridTemplateColumns = '1fr';
+    return;
+  }
+  grid.style.gridTemplateColumns = '';
+  grid.innerHTML = items.map(s => `<article class="stay"><div class="stay-photo"><img src="${esc(imageUrl(s.img))}" alt="${esc(s.title)}"><span class="tag">${esc(s.tag || s.type)}</span></div><div class="stay-info"><div class="stay-title"><strong>${esc(s.title)}</strong><span class="rating">★ ${esc(s.rating || 'Nouveau')}${s.reviews ? ` <span style="color:#87918b">(${s.reviews})</span>` : ''}</span></div><div class="stay-sub">${esc(s.place)} · ${esc(s.type)}</div><div class="stay-price"><b>${Number(s.price).toFixed(0)} €</b> / nuit</div><button class="textbutton" style="padding:8px 0 0" onclick="openStay('${esc(s.id)}')">Découvrir & réserver&nbsp; →</button></div></article>`).join('');
+}
+function imageUrl(image) { return !image ? 'https://images.unsplash.com/photo-1510414842594-a61c69b5ae57?auto=format&fit=crop&w=800&q=80' : image.startsWith('http') || image.startsWith('data:image/') ? image : `https://images.unsplash.com/${encodeURIComponent(image)}?auto=format&fit=crop&w=800&q=80`; }
+function filterType(type, button) { filter = type; document.querySelectorAll('.chip').forEach(x => x.classList.remove('active')); button?.classList.add('active'); render(); }
+function searchStays() { render(); document.getElementById('sejours').scrollIntoView({ behavior: 'smooth' }); }
+function clearSearch() { document.getElementById('searchPlace').value = ''; filterType('Tous', document.querySelector('.chip')); document.getElementById('searchDate').value = ''; document.getElementById('searchGuests').value = ''; }
+function toast(message) { const el = document.getElementById('toast'); el.textContent = message; el.classList.add('show'); setTimeout(() => el.classList.remove('show'), 3200); }
+function modal(html, wide = false) { document.getElementById('modal').className = 'modal' + (wide ? ' wide' : ''); document.getElementById('modal').innerHTML = html; document.getElementById('modalBack').classList.add('show'); document.querySelectorAll('#modal input[type=date]').forEach(x => x.min = new Date().toISOString().slice(0, 10)); }
+function closeModal() { document.getElementById('modalBack').classList.remove('show'); }
+function updateNav() {
+  const account = document.getElementById('accountBtn'); account.textContent = currentUser ? 'Déconnexion' : 'Connexion'; account.onclick = currentUser ? logout : openAuth;
+  ['messagesBtn', 'bookingsBtn'].forEach(id => document.getElementById(id).hidden = !currentUser);
+}
+async function logout() { try { await post('/api/auth/logout', {}); } catch {} currentUser = null; csrfToken = null; currentSubscription = 'inactive'; updateNav(); toast('Vous êtes déconnecté·e.'); }
+function openAuth(register = false) {
+  modal(`<button class="close" onclick="closeModal()">×</button><div class="eyebrow">Bienvenue chez Échappée belle</div><h2>Votre prochaine parenthèse.</h2><p class="hint">Un compte sécurisé pour retrouver vos séjours et échanger avec vos hôtes.</p><div class="tabs"><button class="tab ${register ? '' : 'active'}" id="loginTab" onclick="authMode(false)">Connexion</button><button class="tab ${register ? 'active' : ''}" id="registerTab" onclick="authMode(true)">Créer un compte</button></div><div id="authFields"></div>`);
+  authMode(register);
+}
+function authMode(register) {
+  document.getElementById('loginTab')?.classList.toggle('active', !register); document.getElementById('registerTab')?.classList.toggle('active', register);
+  document.getElementById('authFields').innerHTML = `<form onsubmit="authSubmit(event,${register})">${register ? '<div class="field"><label>Votre prénom</label><input name="name" autocomplete="given-name" required minlength="2" placeholder="Camille"></div>' : ''}<div class="field"><label>Adresse e-mail</label><input name="email" type="email" autocomplete="email" required placeholder="vous@exemple.fr"></div><div class="field"><label>Code de connexion</label><input name="password" type="password" autocomplete="${register ? 'new-password' : 'current-password'}" required minlength="${register ? 12 : 1}" placeholder="${register ? 'Au moins 12 caractères' : 'Votre code'}"></div>${register ? '<div class="notice">Choisissez au moins 12 caractères. Votre code est chiffré avant son enregistrement.</div>' : ''}<button class="solid full">${register ? 'Créer mon compte' : 'Connexion'}&nbsp; →</button></form>`;
+}
+async function authSubmit(event, register) {
+  event.preventDefault(); const data = Object.fromEntries(new FormData(event.target));
+  try { const result = await post(register ? '/api/auth/register' : '/api/auth/login', data); currentUser = result.user; currentSubscription = result.subscription; csrfToken = result.csrf; const me=await api('/api/me');paypalSellerConnected=me.paypalSellerConnected;updateNav(); closeModal(); await refreshListings(); toast(`Bienvenue${currentUser.name ? ' ' + currentUser.name : ''} !`); }
+  catch (error) { toast(error.message); }
+}
+function requireUser() { if (currentUser) return true; openAuth(); toast('Connectez-vous pour continuer.'); return false; }
+async function refreshListings() { try { listingCache = (await api('/api/listings')).listings; render(); } catch (error) { toast(error.message); } }
+function openStay(id) {
+  const s = stays().find(x => x.id === id); if (!s) return;
+  const photos = Array.isArray(s.images) && s.images.length ? s.images : [s.img];
+  modal(`<button class="close" onclick="closeModal()">×</button><img src="${esc(imageUrl(photos[0]))}" alt="${esc(s.title)}" style="width:100%;height:220px;object-fit:cover;border-radius:10px;margin-bottom:18px"><div class="eyebrow">${esc(s.type)} · ★ ${esc(s.rating || 'Nouveau')}</div><h2>${esc(s.title)}</h2><p class="hint">${esc(s.place)} · proposé par ${esc(s.owner || 'un hôte Échappée belle')}</p><p style="font-size:13px;line-height:1.7;color:#627068">${esc(s.desc)}</p>${photos.length > 1 ? `<div class="photo-strip">${photos.slice(1).map(img => `<img src="${esc(imageUrl(img))}" alt="Photo supplémentaire de ${esc(s.title)}" style="width:72px;height:60px;object-fit:cover;border-radius:8px">`).join('')}</div>` : ''}<form onsubmit="bookStay(event,'${esc(s.id)}')"><div class="formgrid"><div class="field"><label>Arrivée</label><input type="date" name="start" required></div><div class="field"><label>Départ</label><input type="date" name="end" required></div></div><div class="field"><label>Voyageurs</label><select name="guests"><option value="2">2 voyageurs</option><option value="1">1 voyageur</option><option value="3">3 voyageurs</option><option value="4">4 voyageurs</option></select></div><div class="notice">Annulation selon les conditions affichées dans le règlement. <a href="#" onclick="openLegal();return false">Voir les conditions</a>.</div><button class="solid full">Réserver · ${Number(s.price).toFixed(0)} € / nuit</button></form><button class="outline full" style="margin-top:10px" onclick="messageHost('${esc(s.id)}')">Écrire à l’hôte</button>`);
+}
+async function bookStay(event, id) {
+  event.preventDefault(); if (!requireUser()) return;
+  const form = Object.fromEntries(new FormData(event.target));
+  try { const result = await post('/api/bookings', { listingId: id, start: form.start, end: form.end, guests: Number(form.guests) }); window.location.assign(result.approvalUrl); }
+  catch (error) { toast(error.message); if (error.code === 'SUBSCRIPTION_REQUIRED') showSubscription(); }
+}
+async function openBookings(tab = 'trips') {
+  if (!requireUser()) return;
+  modal(`<button class="close" onclick="closeModal()">×</button><div class="eyebrow">Échappée belle</div><h2>Tableau de bord</h2><div class="tabs"><button class="tab" onclick="dashboardTab('trips')">Mes voyages</button><button class="tab" onclick="dashboardTab('host')">Mes logements</button><button class="tab" onclick="showSubscription()">Abonnement</button></div><div id="dashContent"><div class="empty">Chargement…</div></div>`, true);
+  await dashboardTab(tab);
+}
+async function dashboardTab(mode) {
+  const el = document.getElementById('dashContent'); if (!el) return;
+  try {
+    const data = await api('/api/dashboard'); currentSubscription = data.subscription;
+    if (mode === 'trips') {
+      const mine = data.bookings.filter(b => b.guest_id === currentUser.id);
+      const today=new Date().toISOString().slice(0,10);
+      el.innerHTML = mine.length ? mine.map(b => `<div class="dash-item"><div><strong>${esc(b.listing_title)}</strong><small>${esc(b.place)} · ${esc(b.starts_on)} → ${esc(b.ends_on)} · ${(b.total_cents / 100).toFixed(2)} €</small><small>${esc(statusLabel(b.status))}</small></div><span class="badge">${esc(statusLabel(b.status))}</span>${['confirmed','pending'].includes(b.status) ? `<button class="outline" onclick="cancelBooking('${esc(b.id)}')">Annuler</button>` : ''}${b.status==='confirmed'&&b.ends_on<today?`<button class="outline" onclick="reviewBooking('${esc(b.id)}')">Noter</button>`:''}</div>`).join('') : '<div class="empty">Aucun séjour réservé pour le moment.</div>';
+      return;
+    }
+    const owned = data.bookings.filter(b => b.owner_id === currentUser.id);
+    el.innerHTML = `<div class="notice"><b>Abonnement propriétaire : ${esc(statusLabel(data.subscription))}</b><br>Un abonnement actif est nécessaire pour publier et maintenir vos annonces visibles.</div><h3>Vos annonces</h3>${data.listings.length ? data.listings.map(s => `<div class="dash-item"><div><strong>${esc(s.title)}</strong><small>${esc(s.place)} · ${Number(s.price).toFixed(0)} € / nuit</small></div><span class="badge">En ligne</span></div>`).join('') : '<div class="empty">Aucun logement publié.</div>'}<h3>Réservations reçues</h3>${owned.length ? owned.map(b => `<div class="dash-item"><div><strong>${esc(b.listing_title)}</strong><small>${esc(b.guest_name)} · ${esc(b.starts_on)} → ${esc(b.ends_on)}</small><small>${esc(statusLabel(b.status))}</small></div>${['confirmed','pending'].includes(b.status) ? `<button class="outline" onclick="cancelBooking('${esc(b.id)}')">Annuler</button>` : ''}</div>`).join('') : '<div class="empty">Aucune réservation reçue.</div>'}<h3>Vos avis</h3>${data.reviews.length ? data.reviews.map(r => `<div class="dash-item"><div>★ ${r.rating} · ${esc(r.body)}</div></div>`).join('') : '<div class="empty">Aucun avis pour le moment.</div>'}<button class="solid" onclick="openHost()">Ajouter un logement</button>`;
+  } catch (error) { el.innerHTML = `<div class="empty">${esc(error.message)}</div>`; }
+}
+function statusLabel(status) { return ({ active: 'Actif', pending: 'En attente de paiement', confirmed: 'Confirmée', cancelled: 'Annulée', inactive: 'Inactif', suspended: 'Suspendu', past_due: 'Paiement à régulariser', expired: 'Expiré' })[status] || status; }
+async function cancelBooking(id) {
+  if (!confirm('Annuler cette réservation ? Le remboursement suivra le règlement affiché.')) return;
+  try { const result = await post(`/api/bookings/${encodeURIComponent(id)}/cancel`, {}); toast(`Réservation annulée. Remboursement prévu : ${result.refund.toFixed(2)} € (${result.percent} %).`); await openBookings(); }
+  catch (error) { toast(error.message); }
+}
+async function showSubscription() {
+  if (!requireUser()) return;
+  try { const me = await api('/api/me'); currentSubscription = me.subscription; paypalSellerConnected=me.paypalSellerConnected; } catch {}
+  modal(`<button class="close" onclick="closeModal()">×</button><h2>Abonnement propriétaire</h2><p class="hint">10 € par mois. La publication nécessite un abonnement actif.</p>${currentSubscription === 'active' ? '<div class="notice">Votre abonnement est actif. Vos annonces sont éligibles à la publication.</div><button class="outline full" onclick="cancelSubscription()">Résilier mon abonnement</button>' : `<div class="notice"><span>Statut</span> · <span>${esc(statusLabel(currentSubscription))}</span><br><span>Stripe confirme le premier paiement avant activation.</span></div><button class="solid full" onclick="startSubscription()">Souscrire à 10 € / mois</button>`}`);
+}
+async function startSubscription() {
+  try { const result = await post('/api/subscriptions', {}); if (result.approvalUrl) window.location.assign(result.approvalUrl); else { currentSubscription = result.active ? 'active' : currentSubscription; showSubscription(); } }
+  catch (error) { toast(error.message); }
+}
+async function cancelSubscription() { if(!confirm('Demander la résiliation de votre abonnement à la fin de la période payée ?'))return;try{const result=await post('/api/subscriptions/cancel',{});toast(result.message);}catch(error){toast(error.message);} }
+function openHost() {
+  if (!requireUser()) return;
+  modal(`<button class="close" onclick="closeModal()">×</button><div class="eyebrow">Bienvenue parmi les hôtes</div><h2>Faites découvrir votre lieu.</h2><p class="hint">Le tarif propriétaire est de 10 € par mois. Vérifiez le renouvellement indiqué sur Stripe avant le paiement.</p>${paypalSellerConnected?'<div class="notice">Votre compte vendeur PayPal est connecté.</div>':'<div class="notice">Connectez votre compte vendeur PayPal pour recevoir automatiquement le montant de vos réservations.</div><button class="outline full" onclick="connectPaypalSeller()">Connecter mon compte vendeur PayPal</button>'}<form onsubmit="submitListing(event)"><div class="formgrid"><div class="field"><label>Nom du logement</label><input name="title" required maxlength="100" placeholder="Le refuge des pins"></div><div class="field"><label>Ville ou région</label><input name="place" required maxlength="120" placeholder="Annecy, France"></div></div><div class="formgrid"><div class="field"><label>Type de séjour</label><select name="type"><option>Montagne</option><option>Bord de mer</option><option>Campagne</option><option>Île</option></select></div><div class="field"><label>Prix par nuit (€)</label><input name="price" type="number" min="1" max="10000" step="1" required placeholder="120"></div></div><div class="field"><label>Photos du logement</label><input name="photos" type="file" accept="image/*" multiple><small style="color:var(--muted);font-size:11px">Choisissez jusqu’à 3 photos.</small></div><div class="field"><label>Décrivez votre logement</label><textarea name="description" required minlength="20" maxlength="5000" placeholder="Parlez de l’espace, du quartier, des petits plus…"></textarea></div><label style="display:flex;gap:8px;font-size:12px;margin:10px 0 15px"><input type="checkbox" required> J’accepte le <a href="#" onclick="openLegal();return false">règlement d’utilisation</a>.</label><button class="solid full">Publier mon annonce&nbsp; →</button></form>` , true);
+}
+async function connectPaypalSeller() { try { const result=await post('/api/paypal/onboarding',{});window.location.assign(result.actionUrl); } catch(error) { toast(error.message); } }
+function compressPhoto(file) { return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onerror = reject; reader.onload = () => { const image = new Image(); image.onerror = reject; image.onload = () => { const scale = Math.min(1, 1100 / image.width); const canvas = document.createElement('canvas'); canvas.width = Math.round(image.width * scale); canvas.height = Math.round(image.height * scale); canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height); resolve(canvas.toDataURL('image/jpeg', 0.72)); }; image.src = reader.result; }; reader.readAsDataURL(file); }); }
+async function submitListing(event) {
+  event.preventDefault(); if (!requireUser()) return;
+  const data = Object.fromEntries(new FormData(event.target)); const files = [...event.target.elements.photos.files].slice(0, 3);
+  try {
+    const images = []; for (const file of files) images.push(await compressPhoto(file));
+    await post('/api/listings', { title: data.title, place: data.place, type: data.type, price: Number(data.price), description: data.description, images });
+    closeModal(); await refreshListings(); toast('Votre logement est publié.');
+  } catch (error) { toast(error.message); if (error.code === 'SUBSCRIPTION_REQUIRED') showSubscription(); }
+}
+function messageHost(listingId) { if (!requireUser()) return; openMessages({ listingId, guestId: currentUser.id }); }
+async function openMessages(picked) {
+  if (!requireUser()) return;
+  modal(`<button class="close" onclick="closeModal()">×</button><div class="eyebrow">Votre espace</div><h2>Messagerie</h2><p class="hint">Échangez au sujet de vos séjours avec vos hôtes et voyageurs.</p><div id="messagesContent" class="empty">Chargement…</div>`, true);
+  try {
+    const { messages } = await api('/api/messages');
+    const threads = new Map(); for (const m of messages) { const key = `${m.listing_id}:${m.guest_id}`; if (!threads.has(key)) threads.set(key, []); threads.get(key).push(m); }
+    const selectedKey = picked ? `${picked.listingId}:${picked.guestId}` : threads.keys().next().value;
+    if (picked && !threads.has(selectedKey)) threads.set(selectedKey, []);
+    const content = document.getElementById('messagesContent'); if (!content) return;
+    if (!threads.size) { content.innerHTML = '<div class="empty">Aucune conversation. Contactez un hôte depuis une annonce.</div>'; return; }
+    const active = threads.get(selectedKey); const first = active[0]; const listingId = picked?.listingId || first.listing_id; const guestId = picked?.guestId || first.guest_id;
+    const tabs=threads.size>1?`<div class="tabs">${[...threads.entries()].map(([key,items])=>{const message=items[0];const itemListing=listingCache.find(x=>x.id===(message?.listing_id||key.split(':')[0]));return `<button class="tab ${key===selectedKey?'active':''}" onclick="openMessages({listingId:'${esc(message?.listing_id||key.split(':')[0])}',guestId:'${esc(message?.guest_id||key.split(':')[1])}'})">${esc(itemListing?.title||message?.listing_title||'Conversation')}</button>`}).join('')}</div>`:'';
+    content.className = ''; content.innerHTML = `${tabs}<div class="msg-thread" id="msgThread">${active.map(m => `<div class="bubble ${m.sender_id === currentUser.id ? 'mine' : ''}">${esc(m.body)}</div>`).join('')}</div><form class="msg-send" onsubmit="sendMessage(event,'${esc(listingId)}','${esc(guestId)}')"><input name="text" placeholder="Votre message…" maxlength="3000" required><button class="solid">Envoyer</button></form>`;
+    const thread = document.getElementById('msgThread'); if (thread) thread.scrollTop = thread.scrollHeight;
+  } catch (error) { const content = document.getElementById('messagesContent'); if (content) content.textContent = error.message; }
+}
+async function sendMessage(event, listingId, guestId) { event.preventDefault(); const text = new FormData(event.target).get('text'); try { await post('/api/messages', { listingId, guestId, text }); openMessages({ listingId, guestId }); } catch (error) { toast(error.message); } }
+function reviewBooking(id) {
+  modal(`<button class="close" onclick="closeModal()">×</button><h2>Comment était votre séjour&nbsp;?</h2><p class="hint">Votre avis sera lié à une réservation confirmée.</p><form onsubmit="submitReview(event,'${esc(id)}')"><div class="field"><label>Votre note</label><select name="rating"><option value="5">★★★★★ · Excellent</option><option value="4">★★★★ · Très bien</option><option value="3">★★★ · Bien</option><option value="2">★★ · Décevant</option><option value="1">★ · Mauvais</option></select></div><div class="field"><label>Votre commentaire</label><textarea name="text" required minlength="8" maxlength="2000" placeholder="Racontez ce qui vous a plu…"></textarea></div><button class="solid full">Publier mon avis</button></form>`);
+}
+async function submitReview(event, bookingId) { event.preventDefault(); const data = Object.fromEntries(new FormData(event.target)); try { await post('/api/reviews', { bookingId, rating: Number(data.rating), text: data.text }); closeModal(); toast('Merci, votre avis a été publié.'); await refreshListings(); await openBookings('trips'); } catch (error) { toast(error.message); } }
+function openLegal() {
+  modal(`<button class="close" onclick="closeModal()">×</button><div class="eyebrow">Conditions de séjour</div><h2>Règles et remboursements</h2><div class="legal"><h3>Annulation par le voyageur</h3><p>Au moins 7 jours avant l’arrivée : remboursement intégral. Entre 2 et 7 jours : remboursement de 50 %. Moins de 48 heures avant l’arrivée ou en cas d’absence : aucun remboursement. Le délai se calcule selon l’heure locale du logement.</p><h3>Annulation par le propriétaire</h3><p>Annulation par le propriétaire : remboursement intégral du séjour.</p><h3>Versement du remboursement</h3><p>Le remboursement est demandé à PayPal après annulation. Le délai de versement dépend de PayPal et de la banque.</p><h3>Abonnement propriétaire</h3><p>10 € par mois. Le renouvellement et la résiliation suivent les conditions confirmées lors du paiement Stripe.</p><h3>Fonctionnement du service</h3><p>Les paiements de séjour, confirmations et remboursements sont traités par le serveur et PayPal. Les données de compte et de réservation sont conservées dans la base du service.</p><h3>Respect et sécurité</h3><p>Voyageurs et propriétaires communiquent avec respect, suivent les règles locales et prennent soin du logement et du voisinage.</p><h3>Avis et messagerie</h3><p>Les avis décrivent une expérience réelle. La messagerie sert à organiser le séjour ; ne partagez que les renseignements nécessaires.</p></div>`, true);
+}
+async function loadApp() {
+  try {
+    const me = await api('/api/me'); currentUser = me.user; csrfToken = me.csrf; currentSubscription = me.subscription; paypalSellerConnected=me.paypalSellerConnected;
+    updateNav(); await refreshListings();
+    const params = new URLSearchParams(location.search);
+    if (params.get('booking') === 'confirmed') toast('Paiement confirmé : votre séjour est réservé.');
+
+
+    if (params.get('seller') === 'connected') { await api('/api/me').then(x=>paypalSellerConnected=x.paypalSellerConnected); toast(paypalSellerConnected?'Votre compte vendeur PayPal est connecté.':'PayPal doit encore confirmer votre compte vendeur.'); }
+  } catch (error) { toast(error.message); }
+}
+document.addEventListener('keydown', event => { if (event.key === 'Escape') closeModal(); });
+loadApp();
