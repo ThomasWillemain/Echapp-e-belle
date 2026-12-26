@@ -223,11 +223,18 @@ function monthly(items) {
     throw fail(409,'Le tarif Stripe doit être de 10 € par mois.');
 }
 await db.exec('CREATE TABLE IF NOT EXISTS stripe_refs(ref TEXT PRIMARY KEY,owner TEXT UNIQUE REFERENCES users(id),created INTEGER)');
-async function subscribe(s,res){
+let monthlyPlanVerified=false;
+async function verifyMonthlyLink(){
   const link=await stripe('payment_links/'+linkId+'?expand[]=line_items');
   if(!link.active || link.id!==linkId || !link.url?.startsWith('https://') || link.subscription_data?.trial_period_days || link.restrictions?.completed_sessions?.limit===0)
     throw fail(409,'Lien Stripe indisponible.');
   monthly(link.line_items);
+  monthlyPlanVerified=link.livemode===true;
+  return link;
+}
+if(stripeReady()) verifyMonthlyLink().catch(()=>console.warn('Tarif Stripe non confirmé au démarrage.'));
+async function subscribe(s,res){
+  const link=await verifyMonthlyLink();
   const ref=(await db.prepare('SELECT ref FROM stripe_refs WHERE owner=?').get(s.id))?.ref || randomBytes(24).toString('hex');
   (await db.prepare('INSERT OR REPLACE INTO stripe_refs VALUES(?,?,?)').run(ref,s.id,Date.now()));
   const url=new URL(link.url);
@@ -286,7 +293,7 @@ async function route(req, res) {
  if(req.method==='POST' && path==='/api/stripe/webhook')return stripeHook(req,res);
   if (req.method === 'GET' && path === '/api/health') {
     return json(res, 200, { ok: true, paymentsConfigured: Boolean(PAYPAL_CLIENT_ID && PAYPAL_CLIENT_SECRET), mode: PAYPAL_MODE,
-      marketplaceApproved: process.env.PAYPAL_MARKETPLACE_APPROVED === 'true', subscriptionPlanConfigured: stripeReady() });
+      marketplaceApproved: process.env.PAYPAL_MARKETPLACE_APPROVED === 'true', subscriptionPlanConfigured: stripeReady(), monthlyPlanVerified });
   }
   if (req.method === 'GET' && path === '/api/me') {
     const s = await currentSession(req);
