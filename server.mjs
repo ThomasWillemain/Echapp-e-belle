@@ -152,13 +152,34 @@ async function subscriptionStatus(userId) {
   return (await db.prepare("SELECT status FROM subscriptions WHERE user_id=? ORDER BY (status='active') DESC, updated_at DESC LIMIT 1").get(userId))?.status || 'inactive';
 }
 
+// Keep dated declarations with each listing, without exposing residence status publicly.
+for(const [table,column] of [['users','terms_version'],['listings','declaration_json']]){
+  const fields=await db.prepare('PRAGMA table_info('+table+')').all();
+  if(!fields.some(field=>field.name===column)){
+    try{await db.exec('ALTER TABLE '+table+' ADD COLUMN '+column+' TEXT')}
+    catch(error){if(!/duplicate column name/i.test(error.message))throw error}
+  }
+}
+const termsVersion='2026-12-27.2';
+function listingDeclaration(data){
+  const hostType=String(data.hostType||''),category=String(data.category||''),capacity=Number(data.capacity);
+  const registration=String(data.registration||'').trim();
+  const professional=hostType==='Professionnel'?String(data.professional||'').trim():'';
+  const residence=category==='Meublé en France'?String(data.residence||''):'';
+  if(!['Particulier','Professionnel'].includes(hostType)||!['Meublé en France','Autre hébergement en France','Hébergement hors de France'].includes(category)||!Number.isInteger(capacity)||capacity<1||capacity>16)throw fail(400,'Précisez le statut du loueur, la catégorie et la capacité.');
+  if(hostType==='Professionnel'&&(professional.length<15||professional.length>600))throw fail(400,'Complétez vos informations professionnelles publiques.');
+  if(registration.length>80||category==='Meublé en France'&&(!/^[A-Za-z0-9 ._-]{5,80}$/.test(registration)||!['Oui','Non'].includes(residence)))throw fail(400,'Indiquez le numéro de déclaration et le statut de résidence principale.');
+  if(data.attestation!==termsVersion)throw fail(400,'La déclaration de l’hôte est nécessaire.');
+  return JSON.stringify({hostType,category,capacity,professional,registration,residence,version:termsVersion,declaredAt:nowIso()});
+}
 async function listingRow(row) {
+  const {hostType,capacity,registration,professional}=JSON.parse(row.declaration_json||'{}');
   const owner = (await db.prepare('SELECT name FROM users WHERE id=?').get(row.owner_id));
   const review = (await db.prepare(`SELECT AVG(r.rating) rating, COUNT(*) count FROM reviews r
     JOIN bookings b ON b.id=r.booking_id WHERE b.listing_id=?`).get(row.id));
   return { id: row.id, title: row.title, place: row.place, type: row.type, price: row.price_cents / 100,
     rating: review.count ? Number(review.rating).toFixed(2) : 'Nouveau', reviews: review.count,
-    status:row.status, tag: '', img: row.image, images: JSON.parse(row.images_json), desc: row.description, owner: owner?.name || 'Hôte' };
+    hostType,capacity,registration,professional,status:row.status, tag: '', img: row.image, images: JSON.parse(row.images_json), desc: row.description, owner: owner?.name || 'Hôte' };
 }
 
 async function paypalToken() {
@@ -290,19 +311,21 @@ const guides = {
     ], action:'Accéder à la création d’annonce', target:'hotes'
   }
 };
-const publisherInfo=(process.env.LEGAL_PUBLISHER_FR||'Prenium Studio, France.').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const publisherInfo=(process.env.LEGAL_PUBLISHER_FR||'Prenium Studio, France.').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replace('SIREN 932 066 954.', 'SIREN 932 066 954. SIRET du siège 932 066 954 00011.');
 const legalPages={
- '/mentions-legales':{label:'Mentions légales',title:'Mentions légales',intro:'Échappée belle est un service de mise en relation entre voyageurs et propriétaires de locations de vacances.',sections:[
+ '/mentions-legales':{label:'Mentions légales',title:'Mentions légales',intro:'Prenium Studio exerce une activité de prestation de services numériques. Échappée belle permet de publier des annonces de locations de vacances et de mettre en relation les hôtes et les voyageurs.',sections:[
  ['Édition du service',publisherInfo+' Pour contacter l’éditeur, signaler un contenu ou obtenir des informations sur le service, utilisez le <a href="/contact">formulaire de contact</a>.'],
- ['Hébergement','Render Services, Inc., 525 Brannan Street, Suite 300, San Francisco, CA 94107, États-Unis. <a href="https://render.com/contact">Contacter Render</a>. La base de données est fournie par Turso.'],
+ ['Immatriculation et tarifs','Inscription au Registre national des entreprises le 18 août 2024. <a href="https://annuaire-entreprises.data.gouv.fr/entreprise/thomas-willemain-932066954">Consulter la fiche officielle de l’entreprise</a>. Abonnement hôte de 10 € par mois, TVA non facturée par Prenium Studio. Le prix du séjour relève de l’hôte.'],
+ ['Hébergement','Render Services, Inc., 525 Brannan Street, Suite 300, San Francisco, CA 94107, États-Unis. Téléphone publié pour les notifications de droits d’auteur (DMCA) — <a href="tel:+14153198186">+1 415 319 8186</a>. E-mail juridique — legal@render.com. <a href="https://render.com/terms">Coordonnées officielles</a>. <a href="https://render.com/contact">Contacter Render</a>. La base de données est fournie par Turso.'],
  ['Propriété intellectuelle','Les auteurs conservent leurs droits sur les textes, photographies et illustrations. Les hôtes autorisent leur affichage sur le site pour présenter leurs annonces. Les photographies d’illustration proviennent notamment d’Unsplash. Elles ne décrivent pas un hébergement particulier.'],
  ['Signalement','Indiquez le lien ou le titre de l’annonce, les faits précis, la date et un moyen de vous répondre. Ne transmettez aucun numéro de carte ni mot de passe. L’équipe peut masquer le contenu pendant son examen.'],
- ['État des informations','Les coordonnées du médiateur de la consommation restent à confirmer.']
+ ['Réclamation et médiation','Adressez votre réclamation écrite à Prenium Studio par <a href="/contact">formulaire</a>, par e-mail ou par courrier. Conservez une copie datée. Prenium Studio n’a pas encore désigné de médiateur de la consommation.']
  ]},
- '/cgu':{label:'CGU',title:'Conditions générales d’utilisation',intro:'Version du 27 décembre 2026. Ces conditions précisent les règles du service Échappée belle pour les voyageurs et les hôtes.',sections:[
- ['Rôle de chacun','Prenium Studio fournit les outils de publication, de messagerie et de réservation. L’hôte propose et fournit le séjour. Le contrat d’hébergement lie le voyageur à l’hôte. Vérifiez son statut professionnel ou particulier, les équipements, l’accessibilité et le prix avant tout engagement. Les protections propres aux contrats de consommation dépendent notamment du statut du prestataire.'],
+ '/cgu':{label:'CGU',title:'Conditions générales d’utilisation',intro:'Version du 27 décembre 2026 (révision 2). Ces conditions précisent les règles du service Échappée belle pour les voyageurs et les hôtes.',sections:[
+ ['Rôle de chacun','La prestation de services numériques de Prenium Studio comprend les outils de publication, de messagerie et de réservation. L’hôte propose et fournit le séjour. Le contrat d’hébergement lie le voyageur à l’hôte. Vérifiez son statut professionnel ou particulier, les équipements, l’accessibilité et le prix avant tout engagement. Les protections propres aux contrats de consommation dépendent notamment du statut du prestataire.'],
  ['Compte et sécurité','Vous devez avoir la capacité de conclure le contrat, communiquer des informations exactes et garder vos identifiants confidentiels. Signalez sans délai tout accès non autorisé. Vous pouvez demander la fermeture du compte via le formulaire de contact. Vérifiez séparément le sort des séjours en cours et de votre abonnement.'],
  ['Publication et classement','L’hôte doit disposer du droit de louer et respecter les obligations locales, notamment les déclarations, autorisations, règles de sécurité et taxes applicables. Il précise dans son annonce son statut, la capacité réelle, les frais et les restrictions. Les photos doivent être fidèles et utilisées avec autorisation. La publication exige un abonnement actif et la validation de l’équipe. Les annonces visibles sont classées de la plus récente à la plus ancienne, puis filtrées par destination et catégorie. Aucun supplément ne permet de remonter dans le classement.'],
+ ['Déclaration de l’hôte','Avant toute publication, l’hôte déclare sur l’honneur avoir accompli les formalités applicables, notamment la déclaration et, le cas échéant, l’autorisation préalable de changement d’usage. Pour un meublé en France, il précise si le bien est sa résidence principale et fournit son numéro de déclaration. Il respecte les plafonds de nuitées applicables dans sa commune. Il communique tout changement ou demande de retrait via le formulaire de contact.'],
  ['Abonnement des propriétaires','Le service de publication coûte 10 € par mois avec renouvellement mensuel via Stripe. Le montant et les conditions du paiement sont affichés avant validation. La souscription ne garantit aucune réservation. Depuis votre espace, choisissez Abonnement propriétaire puis Résilier mon abonnement. La résiliation est demandée pour la fin de la période payée. Les annonces cessent alors d’être visibles. La suppression d’une annonce ou la suspension du compte ne résilie pas automatiquement l’abonnement.'],
  ['Rétractation','Si vous souscrivez l’abonnement à distance comme consommateur, vous pouvez en principe vous rétracter dans les 14 jours suivant la conclusion du contrat. Envoyez via le <a href="/retractation">formulaire de rétractation</a> ou par courrier une déclaration claire avec votre nom, votre e-mail et la date de souscription. Exemple à adapter — Je vous notifie ma rétractation de l’abonnement Échappée belle souscrit le …, au nom de …, à la date du … . Un montant proportionnel au service déjà fourni peut être dû en cas de demande expresse d’exécution anticipée dans les conditions légales. L’hébergement touristique à dates déterminées ne bénéficie pas du délai légal de rétractation de 14 jours, conformément à l’article L. 221-28, 12° du Code de la consommation.'],
  ['Réserver et payer','Les séjours vont de 1 à 90 nuits. Le tarif par nuit est multiplié par le nombre de nuits. Vérifiez les dates, la capacité et le montant total avant validation. Lorsque le paiement est disponible, PayPal traite le règlement destiné à l’hôte connecté. Seul un séjour confirmé dans votre espace vaut confirmation de réservation. Une tentative de paiement en attente peut bloquer les dates pendant 30 minutes.'],
@@ -312,8 +335,8 @@ const legalPages={
  ]},
  '/confidentialite':{label:'Confidentialité',title:'Politique de confidentialité',intro:'Version du 27 décembre 2026. Prenium Studio est responsable des traitements nécessaires au fonctionnement d’Échappée belle.',sections:[
  ['Responsable du traitement',publisherInfo],
- ['Compte et réservation','Pour exécuter le contrat ou préparer un séjour à votre demande, nous utilisons le nom, l’adresse e-mail, une empreinte sécurisée du mot de passe, les annonces, les photos, les dates, le nombre de voyageurs et les échanges utiles. Sans les informations obligatoires, la fonction correspondante ne peut pas être fournie. La consultation du catalogue reste accessible sans compte.'],
- ['Destinataires et visibilité','L’équipe autorisée gère les comptes et les demandes. Le nom de l’hôte, les photos, la description et les notes agrégées sont publics. Les participants au séjour accèdent aux échanges et aux informations nécessaires à sa gestion. Évitez les documents d’identité, coordonnées bancaires et informations sensibles dans les annonces et messages.'],
+ ['Compte et réservation','Pour exécuter le contrat ou préparer un séjour à votre demande, nous utilisons le nom, l’adresse e-mail, la version des conditions acceptées, une empreinte sécurisée du mot de passe, les annonces, les photos, les dates, le nombre de voyageurs et les échanges utiles. Sans les informations obligatoires, la fonction correspondante ne peut pas être fournie. La consultation du catalogue reste accessible sans compte. Pour toute question sur l’utilisation de vos données, consultez les coordonnées du responsable ci-dessus.'],
+ ['Destinataires et visibilité','L’équipe autorisée gère les comptes et les demandes. Le nom de l’hôte, son statut, les coordonnées professionnelles déclarées, le numéro d’enregistrement, les photos, la description et les notes agrégées sont publics. Le statut de résidence principale et l’horodatage de la déclaration sont réservés à l’administration pour le contrôle des obligations légales et aux autorités habilitées sur demande légitime. Les participants au séjour accèdent aux échanges et aux informations nécessaires à sa gestion. Évitez les documents d’identité, coordonnées bancaires et informations sensibles dans les annonces et messages.'],
  ['Paiements et obligations légales','Stripe traite les abonnements. PayPal intervient pour les comptes vendeurs et les réservations lorsque ce service est activé. Nous conservons les identifiants de transaction, montants, statuts et références de remboursement nécessaires à l’exécution du service, à la gestion des litiges et aux obligations comptables. Les formulaires bancaires sont hébergés par les prestataires. Consultez les politiques de <a href="https://stripe.com/fr/privacy">Stripe</a> et de <a href="https://www.paypal.com/fr/legalhub/paypal/privacy-full">PayPal</a>.'],
  ['Hébergement et transferts','Render héberge l’application et Turso les données. Le chargement des polices Google Fonts et des illustrations Unsplash peut communiquer à ces services votre adresse IP et des informations sur le navigateur. Certains prestataires interviennent hors de l’Espace économique européen, notamment aux États-Unis. Demandez via le formulaire de contact les pays et les garanties applicables à votre traitement.'],
  ['Sécurité et mesure de fréquentation','Notre intérêt légitime à sécuriser et maintenir le service justifie le contrôle des tentatives de connexion et la gestion des incidents. Les compteurs de fréquentation enregistrent une date, une page et un total, sans identifiant individuel. Le tableau de bord présente les 30 derniers jours.'],
@@ -325,6 +348,13 @@ const legalPages={
 };
 legalPages['/retractation']={label:'Se rétracter du contrat',title:'Se rétracter du contrat',intro:'Cette démarche concerne l’abonnement hôte. Elle est distincte de la résiliation en fin de période et de l’annulation d’un hébergement.',sections:[]};
 const withdrawalForm=`<form method="post" action="/contact"><input type="hidden" name="purpose" value="withdraw"><label>Nom et prénom<input required name="name" maxlength="100" autocomplete="name"></label><label>Adresse e-mail du compte pour la réponse<input required type="email" name="email" maxlength="254"></label><label>Date de souscription ou référence de l’abonnement<input required name="reference" maxlength="150"></label><p>Je vous notifie ma rétractation du contrat d’abonnement hôte Échappée belle identifié ci-dessus. Ces informations sont utilisées pour traiter ma demande. <a href="/confidentialite">Confidentialité</a></p><button>Confirmer la rétractation</button></form>`;
+legalPages['/fonctionnement']={label:'Classement des annonces',title:'Comment sont classées les annonces ?',intro:'La recherche et la consultation sont gratuites pour les voyageurs. La publication est un service payant pour les hôtes.',sections:[
+ ['Conditions de publication','Un abonnement de 10 € par mois, une déclaration de l’hôte et une validation par l’équipe sont nécessaires. Le paiement donne accès au service de publication sans garantir la mise en ligne.'],
+ ['Ordre des résultats','Les annonces sont triées par date de dépôt, de la plus récente à la plus ancienne. Le texte de recherche filtre le titre, le lieu et la catégorie. La capacité déclarée et le type de séjour limitent les résultats. La date d’arrivée préremplit la demande. Les disponibilités sont vérifiées lors de la réservation.'],
+ ['Relations commerciales','Le montant de l’abonnement est identique pour tous les hôtes. Aucun placement sponsorisé ne modifie cet ordre. La note est la moyenne des notes déposées après un séjour confirmé. Elle ne modifie pas le classement.'],
+ ['Retrait et recours','Une annonce devient invisible en cas de fin d’abonnement, de suspension ou de retrait par la modération. Pour contester une décision, indiquez le logement et les motifs dans le formulaire de contact.'],
+ ['Qui fournit le séjour ?','Le statut de particulier ou de professionnel est déclaré par le loueur. Si vous contractez avec un particulier, les règles de protection du consommateur applicables aux professionnels ne s’appliquent pas au contrat de location. Les obligations de Prenium Studio pour son propre service restent distinctes.']
+]};
 const legalLinks=Object.entries(legalPages).map(([p,g])=>`<a href="${p}">${g.label}</a>`).join(' ');
 const contactForm=`<form method="post" action="/contact"><label>Votre e-mail<input required type="email" name="email" maxlength="254"></label><label>Votre demande<textarea required name="message" minlength="8" maxlength="2500" rows="6"></textarea></label><p>Ces deux champs sont nécessaires pour vous répondre. Ne joignez aucun mot de passe ou renseignement bancaire. <a href="/confidentialite">Traitement des données et droits</a></p><button>Envoyer ma demande</button></form>`;
 const guideLinks=Object.entries(guides).map(([path,g])=>`<a href="${path}">${g.label}</a>`).join(' ');
@@ -420,6 +450,7 @@ async function adminRoute(req,res,path){
         await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
       }else await db.prepare('DELETE FROM suspended WHERE user_id=?').run(id);
     }else if(['active','hidden','removed'].includes(action)){
+      if(action==='active'&&!(await db.prepare('SELECT id FROM listings WHERE id=? AND declaration_json IS NOT NULL').get(id)))throw fail(409,'Déclaration de l’hôte manquante.');
       await db.prepare('UPDATE listings SET status=? WHERE id=?').run(action,id);
     }else if(action==='cancel'){
       const sub=await db.prepare("SELECT paypal_id FROM subscriptions WHERE id=? AND status='active'").get(id);
@@ -443,7 +474,7 @@ async function adminRoute(req,res,path){
   const sql={
     contact:'SELECT created_at réception,email,message FROM enquiries ORDER BY created_at DESC',
     users:`SELECT u.id,u.name nom,u.email,CASE WHEN u.paypal_merchant_id IS NOT NULL OR EXISTS(SELECT 1 FROM listings WHERE owner_id=u.id) OR EXISTS(SELECT 1 FROM subscriptions WHERE user_id=u.id) THEN 'Hôte' ELSE 'Voyageur' END profil, CASE WHEN s.user_id IS NULL THEN 'active' ELSE 'suspended' END status,u.created_at inscription FROM users u LEFT JOIN suspended s ON s.user_id=u.id ORDER BY u.created_at DESC`,
-    listings:`SELECT l.id,l.title logement,l.place lieu,u.email propriétaire,l.price_cents tarif,l.status,l.description,json_array_length(l.images_json) photos FROM listings l JOIN users u ON u.id=l.owner_id ORDER BY (l.status='pending') DESC,l.created_at DESC`,
+    listings:`SELECT l.id,l.title logement,l.place lieu,u.email propriétaire,l.price_cents tarif,l.status,l.description,json_extract(l.declaration_json,'$.hostType') loueur,json_extract(l.declaration_json,'$.professional') entreprise,json_extract(l.declaration_json,'$.category') catégorie,json_extract(l.declaration_json,'$.registration') numéro,json_extract(l.declaration_json,'$.residence') principale,json_extract(l.declaration_json,'$.capacity') capacité,json_extract(l.declaration_json,'$.declaredAt') déclaration,json_array_length(l.images_json) photos FROM listings l JOIN users u ON u.id=l.owner_id ORDER BY (l.status='pending') DESC,l.created_at DESC`,
     bookings:`SELECT b.id,l.title logement,g.email voyageur,h.email propriétaire,b.starts_on arrivée,b.ends_on départ,b.guests personnes,b.total_cents montant,b.status FROM bookings b JOIN listings l ON b.listing_id=l.id JOIN users g ON g.id=b.guest_id JOIN users h ON h.id=b.owner_id ORDER BY b.created_at DESC`,
     stripe:`SELECT s.id,u.email,s.paypal_id référence,s.status,s.updated_at actualisation FROM subscriptions s JOIN users u ON u.id=s.user_id WHERE s.paypal_id LIKE 'sub_%' ORDER BY s.updated_at DESC`,
     paypal:`SELECT b.id,l.title logement,h.email propriétaire,b.paypal_order_id commande,b.capture_id capture,b.total_cents montant,b.refund_cents remboursé,b.refund_id remboursement,b.status FROM bookings b JOIN listings l ON b.listing_id=l.id JOIN users h ON h.id=b.owner_id WHERE b.paypal_order_id IS NOT NULL ORDER BY b.created_at DESC`
@@ -608,6 +639,7 @@ async function route(req, res) {
   }
   if (req.method === 'POST' && path === '/api/auth/register') {
     const data = await body(req);
+    if(data.terms!==termsVersion)throw fail(400,'Veuillez actualiser la page et accepter les CGU en vigueur.');
     const name = String(data.name || '').trim().slice(0, 80);
     const email = String(data.email || '').trim().toLowerCase();
     const password = String(data.password || '');
@@ -617,7 +649,7 @@ async function route(req, res) {
     const id = randomBytes(16).toString('hex');
     const salt = randomBytes(16).toString('hex');
     const passwordHash = (await scrypt(password, salt, 64)).toString('hex');
-    try { (await db.prepare('INSERT INTO users(id,email,name,salt,password_hash,created_at) VALUES(?,?,?,?,?,?)').run(id,email,name,salt,passwordHash,nowIso())); }
+    try { (await db.prepare('INSERT INTO users(id,email,name,salt,password_hash,created_at,terms_version) VALUES(?,?,?,?,?,?,?)').run(id,email,name,salt,passwordHash,nowIso(),termsVersion)); }
     catch { throw fail(409, 'Un compte existe déjà pour cette adresse.'); }
     return await createSession(res, id, { id, email, name });
   }
@@ -637,7 +669,7 @@ async function route(req, res) {
     return json(res, 200, { ok: true }, { 'Set-Cookie': cookie('', 0) });
   }
   if (req.method === 'GET' && path === '/api/listings') {
-    const rows = (await db.prepare(`SELECT l.* FROM listings l WHERE l.status='active' AND l.owner_id NOT IN (SELECT user_id FROM suspended) AND
+    const rows = (await db.prepare(`SELECT l.* FROM listings l WHERE l.status='active' AND l.declaration_json IS NOT NULL AND l.owner_id NOT IN (SELECT user_id FROM suspended) AND
       (SELECT status FROM subscriptions WHERE user_id=l.owner_id ORDER BY (status='active') DESC, updated_at DESC LIMIT 1)='active'
       ORDER BY l.created_at DESC`).all());
     return json(res, 200, { listings: await Promise.all(rows.map(listingRow)) });
@@ -655,6 +687,7 @@ async function route(req, res) {
   if (req.method === 'POST' && path === '/api/listings') {
     const s = await requireSession(req); const data = await body(req);
     if (await subscriptionStatus(s.id) !== 'active') throw fail(402, 'Un abonnement propriétaire actif est nécessaire pour publier un logement.', 'SUBSCRIPTION_REQUIRED');
+    const declaration=listingDeclaration(data);
     const seller=(await db.prepare('SELECT paypal_merchant_id FROM users WHERE id=?').get(s.id));
     
     const title = String(data.title || '').trim().slice(0, 100); const place = String(data.place || '').trim().slice(0, 120);
@@ -663,8 +696,8 @@ async function route(req, res) {
     if (title.length < 3 || place.length < 2 || !allowedTypes.has(type) || !Number.isFinite(price) || price < 1 || price > 10000 || description.length < 20) throw fail(400, 'Vérifiez le titre, le lieu, le type, le prix et la description.');
     if (images.some(x => typeof x !== 'string' || x.length > 3_000_000 || (!x.startsWith('data:image/') && !/^https:\/\//.test(x)))) throw fail(400, 'Une photo a un format ou une taille non valide.');
     const id = randomBytes(12).toString('hex');
-    (await db.prepare(`INSERT INTO listings(id,owner_id,title,place,type,price_cents,description,image,images_json,created_at,status)
-      VALUES(?,?,?,?,?,?,?,?,?,?,'pending')`).run(id,s.id,title,place,type,Math.round(price*100),description,images[0]||'',JSON.stringify(images),nowIso()));
+    (await db.prepare(`INSERT INTO listings(id,owner_id,title,place,type,price_cents,description,image,images_json,created_at,status,declaration_json)
+      VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?)`).run(id,s.id,title,place,type,Math.round(price*100),description,images[0]||'',JSON.stringify(images),nowIso(),declaration));
     (await db.prepare('UPDATE listings SET paypal_merchant_id=? WHERE id=?').run(seller?.paypal_merchant_id||null,id));
     return json(res, 201, { listing: await listingRow((await db.prepare('SELECT * FROM listings WHERE id=?').get(id))) });
   }
@@ -715,7 +748,7 @@ async function route(req, res) {
   }
   if (req.method === 'POST' && path === '/api/bookings') {
     const s = await requireSession(req); const data = await body(req);
-    const listing = (await db.prepare(`SELECT l.* FROM listings l WHERE l.id=? AND l.status='active' AND l.owner_id NOT IN (SELECT user_id FROM suspended) AND
+    const listing = (await db.prepare(`SELECT l.* FROM listings l WHERE l.id=? AND l.status='active' AND l.declaration_json IS NOT NULL AND l.owner_id NOT IN (SELECT user_id FROM suspended) AND
       (SELECT status FROM subscriptions WHERE user_id=l.owner_id ORDER BY (status='active') DESC, updated_at DESC LIMIT 1)='active'`).get(String(data.listingId || '')));
     if (!listing) throw fail(404, 'Ce logement n’est plus disponible.');
     if (listing.owner_id === s.id) throw fail(400, 'Vous ne pouvez pas réserver votre propre logement.');
@@ -727,7 +760,7 @@ async function route(req, res) {
     const overlap = (await db.prepare(`SELECT id FROM bookings WHERE listing_id=? AND status IN ('pending','confirmed') AND starts_on<? AND ends_on>?`).get(listing.id,end,start));
     if (overlap) throw fail(409, 'Ces dates ne sont plus disponibles.');
     const nights = Math.round((Date.parse(`${end}T00:00:00Z`)-Date.parse(`${start}T00:00:00Z`))/86400000);
-    const guests = Number(data.guests); if(!Number.isInteger(guests)||guests<1||guests>16)throw fail(400,"Nombre de voyageurs invalide."); const total = nights*listing.price_cents;
+    const guests = Number(data.guests); if(!Number.isInteger(guests)||guests<1||guests>JSON.parse(listing.declaration_json).capacity)throw fail(400,"Nombre de voyageurs invalide."); const total = nights*listing.price_cents;
     if (nights < 1 || nights > 90) throw fail(400,'La durée du séjour doit être comprise entre 1 et 90 nuits.');
     const id = randomBytes(12).toString('hex');
     const percent = bookingFee;
