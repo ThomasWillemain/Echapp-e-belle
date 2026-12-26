@@ -270,18 +270,53 @@ async function stripeHook(req,res){
   return done();
 }
 
+const guides = {
+  '/sejours': {
+    label:'Guide des séjours', title:'Choisir sa location de vacances',
+    intro:'Bord de mer, île, campagne ou montagne ? Comparez les logements selon vos trajets, votre budget et le rythme de vos vacances.',
+    sections:[
+      ['Pour partir à pied','En bord de mer, demandez à votre hôte le temps de marche réel jusqu’à la plage. Sur une île, vérifiez aussi les horaires du dernier bateau et la distance entre le débarcadère et le logement.'],
+      ['Pour séjourner au vert','En montagne, repérez le départ des sentiers et les accès en hiver. À la campagne, vérifiez la distance des commerces et les possibilités de stationnement si vous arrivez tard.'],
+      ['Pour comparer deux annonces','Sélectionnez le même nombre de voyageurs et les mêmes dates. Pour trois nuits à 80 € la nuit, comptez 240 € avant les éventuels frais indiqués. Vérifiez le total, les couchages et les conditions d’annulation avant de vous engager.']
+    ], action:'Explorer les séjours', target:'sejours'
+  },
+  '/devenir-hote': {
+    label:'Guide des hôtes', title:'Publier une location de vacances',
+    intro:'Préparez votre annonce sur Échappée belle, fixez votre tarif à la nuit et organisez votre calendrier de location.',
+    sections:[
+      ['Montrez le logement pièce par pièce','Commencez par une vue d’ensemble en lumière naturelle. Ajoutez une photo de chaque couchage et de la salle de bains. Indiquez si la terrasse ou le jardin est partagé.'],
+      ['Précisez les détails pratiques','Un canapé convertible dans le salon et une chambre fermée ne répondent pas aux mêmes besoins. Décrivez la répartition des lits, les escaliers et le trajet depuis le stationnement.'],
+      ['Préparez la mise en ligne','Vérifiez votre prix par nuit et bloquez les dates indisponibles. L’abonnement hôte coûte 10 € par mois via Stripe. Il est distinct du paiement des séjours par les voyageurs.']
+    ], action:'Accéder à la création d’annonce', target:'hotes'
+  }
+};
+const guideLinks=Object.entries(guides).map(([path,g])=>`<a href="${path}">${g.label}</a>`).join(' ');
+function guidePage(g,canonical){
+  return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${g.title} | Échappée belle</title><link rel="canonical" href="${canonical}"><meta name="description" content="${g.intro}">
+<style>body{max-width:740px;margin:auto;padding:5vw 6vw;background:#f4f8f6;color:#163c46;font:17px/1.65 system-ui}a{color:#126861;font-weight:650}nav{display:flex;flex-wrap:wrap;gap:1em;font-size:14px;border-bottom:1px solid #cddfda;padding-bottom:20px}nav a:first-child{margin-right:auto;font-size:19px;text-decoration:none}h1{font-size:clamp(36px,6vw,62px);letter-spacing:-.055em;line-height:1.06;margin-bottom:16px}main>p{font-size:20px;color:#37625e}h2{font-size:22px;line-height:1.25;margin:32px 0 0}section p{margin-top:8px}main>a{display:inline-block;margin:16px 0;padding:13px 22px;color:white;background:#167b76;border-radius:28px;text-decoration:none}</style></head>
+<body><nav><a href="/">↗ Échappée belle</a>${guideLinks}</nav><main><h1>${g.title}</h1><p>${g.intro}</p>
+${g.sections.map(([title,body])=>`<section><h2>${title}</h2><p>${body}</p></section>`).join('')}
+<a href="/#${g.target}">${g.action} ↗</a></main></body></html>`;
+}
+
 async function route(req, res) {
   const url = new URL(req.url, BASE_URL);
   const path = url.pathname;
   const origin='https://echappee-belle.onrender.com';
+  if(Object.hasOwn(guides,path) && ['GET','HEAD'].includes(req.method)){
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
+    return res.end(guidePage(guides[path],origin+path));
+  }
   if(path==='/robots.txt'||path==='/sitemap.xml'){
     const robots=path==='/robots.txt';
     res.writeHead(200,{'Content-Type':robots?'text/plain; charset=utf-8':'application/xml; charset=utf-8'});
-    return res.end(robots?'User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: '+origin+'/sitemap.xml\n':'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>'+origin+'/</loc></url></urlset>');
+    return res.end(robots?'User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: '+origin+'/sitemap.xml\n':'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+['/',...Object.keys(guides)].map(p=>'<url><loc>'+origin+p+'</loc></url>').join('')+'</urlset>');
   }
   if(path==='/index.html'){res.writeHead(301,{Location:'/'});return res.end()}
   if(path==='/' && ['GET','HEAD'].includes(req.method)){
     let html=await readFile(resolve(PUBLIC_DIR,'index.html'),'utf8');
+    html=html.replace('<div class="footer-links">','<div class="footer-links" style="flex-wrap:wrap">'+guideLinks);
     const google=process.env.GOOGLE_SITE_VERIFICATION;
     if(google&&/^[\w-]+$/.test(google))html=html.replace('</head>','<meta name="google-site-verification" content="'+google+'"></head>');
     if(!remote)html=html.replace('<body>','<body><aside style="background:#143f40;color:white;text-align:center;padding:9px;font:14px system-ui">Démo gratuite · Données temporaires · Paiements désactivés · Utilisez des données fictives</aside>');
