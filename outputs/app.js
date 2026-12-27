@@ -43,7 +43,8 @@ function searchStays() { if(document.getElementById('searchDate').value||documen
 function clearSearch() { document.getElementById('searchPlace').value = ''; document.getElementById('searchDate').value = ''; document.getElementById('searchGuests').value = ''; filterType('Tous', document.querySelector('.chip')); }
 function toast(message) { const el = document.getElementById('toast'); el.textContent = message; el.classList.add('show'); setTimeout(() => el.classList.remove('show'), 3200); }
 function modal(html, wide = false) { document.getElementById('modal').className = 'modal' + (wide ? ' wide' : ''); document.getElementById('modal').innerHTML = html; document.getElementById('modalBack').classList.add('show'); document.querySelectorAll('#modal input[type=date]').forEach(x => x.min = new Date().toISOString().slice(0, 10)); }
-function closeModal() { document.getElementById('modalBack').classList.remove('show'); }
+let continueHost=false;
+function closeModal() { continueHost=false; document.getElementById('modalBack').classList.remove('show'); }
 function updateNav() {
   const account = document.getElementById('accountBtn'); account.textContent = currentUser ? 'Déconnexion' : 'Connexion'; account.onclick = currentUser ? logout : openAuth;
   ['messagesBtn', 'bookingsBtn'].forEach(id => document.getElementById(id).hidden = !currentUser);
@@ -59,7 +60,7 @@ function authMode(register) {
 }
 async function authSubmit(event, register) {
   event.preventDefault(); const data = Object.fromEntries(new FormData(event.target));
-  try { const result = await post(register ? '/api/auth/register' : '/api/auth/login', data); currentUser = result.user; currentSubscription = result.subscription; csrfToken = result.csrf; const me=await api('/api/me');updateNav(); closeModal(); await refreshListings(); toast(`Bienvenue${currentUser.name ? ' ' + currentUser.name : ''} !`); }
+  try { const result = await post(register ? '/api/auth/register' : '/api/auth/login', data); currentUser = result.user; currentSubscription = result.subscription; csrfToken = result.csrf; const me=await api('/api/me');updateNav(); const resume=continueHost;closeModal(); await refreshListings(); if(resume){openHost();return}toast(`Bienvenue${currentUser.name ? ' ' + currentUser.name : ''} !`); }
   catch (error) { toast(error.message); }
 }
 function requireUser() { if (currentUser) return true; openAuth(); toast('Connectez-vous pour continuer.'); return false; }
@@ -178,7 +179,10 @@ function toggleDeclaration(f){
  f.professional.closest('.field').hidden=!pro;
 }
 function openHost() {
-  if (!requireUser()) return;
+  if(!currentUser){continueHost=true;openAuth();return;}
+  if(currentSubscription!=='active'){
+    modal(`<button class="close" onclick="closeModal()">×</button><h2>Publier mon logement</h2><p>Préparez gratuitement votre texte avant de souscrire. Pour transmettre votre annonce à l’équipe, un abonnement actif de 10 € par mois est nécessaire.</p><p>Renouvellement automatique, résiliation en ligne en fin de période payée. La validation de votre annonce reste nécessaire.</p><button class="solid full" onclick="showSubscription()">Voir l’abonnement à 10 € / mois</button><p><a href="/devenir-hote#draft">Rédiger mon texte gratuitement</a></p>`);return;
+  }
   modal(`<button class="close" onclick="closeModal()">×</button><div class="eyebrow">Bienvenue parmi les hôtes</div><h2>Faites découvrir votre lieu.</h2><p class="hint">Le tarif propriétaire est de 10 € par mois. Vérifiez le renouvellement indiqué sur Stripe avant le paiement.</p><div class="notice">Vos voyageurs peuvent payer sur place. PayPal est facultatif pour les comptes éligibles. Convenez des conditions par contrat écrit avant de confirmer.</div><form onsubmit="submitListing(event)"><div class="formgrid"><div class="field"><label>Nom du logement</label><input name="title" required maxlength="100" placeholder="Le refuge des pins"></div><div class="field"><label>Ville ou région</label><input name="place" required maxlength="120" placeholder="Annecy, France"></div></div><div class="formgrid"><div class="field"><label>Type de séjour</label><select name="type"><option>Montagne</option><option>Bord de mer</option><option>Campagne</option><option>Île</option></select></div><div class="field"><label>Prix par nuit (€)</label><input name="price" type="number" min="1" max="10000" step="1" required placeholder="120"></div></div><div class="formgrid"><div class="field"><label>Statut du loueur<select name="hostType" required onchange="toggleDeclaration(this.form)"><option value="">Choisir</option><option value="Particulier">Particulier</option><option value="Professionnel">Professionnel</option></select></label></div><div class="field"><label>Capacité maximale<input name="capacity" type="number" min="1" max="16" required></label></div></div><div class="field" hidden><label>Informations professionnelles publiques<textarea name="professional" minlength="15" maxlength="600" placeholder="Identité, siège, e-mail, téléphone, immatriculation, médiateur et conditions applicables"></textarea></label></div><div class="field"><label>Catégorie du logement<select name="category" required onchange="toggleDeclaration(this.form)"><option value="">Choisir</option><option value="Meublé en France">Meublé de tourisme en France</option><option value="Autre hébergement en France">Autre hébergement en France</option><option value="Hébergement hors de France">Hébergement hors de France</option></select></label></div><div class="field" hidden><label>Votre résidence principale ?<select name="residence" onchange="toggleDeclaration(this.form)"><option value="">Choisir</option><option value="Oui">Oui</option><option value="Non">Non</option></select></label></div><div class="field"><label>Numéro de déclaration public, obligatoire pour les meublés en France<input name="registration" maxlength="80" placeholder="13 caractères pour un meublé en France"></label></div><fieldset data-annual hidden disabled style="border:0;padding:0"></fieldset><div class="field"><label>Photos du logement</label><input name="photos" type="file" accept="image/*" multiple><small style="color:var(--muted);font-size:11px">Choisissez jusqu’à 3 photos.</small></div><div class="field"><label>Décrivez votre logement</label><textarea name="description" required minlength="20" maxlength="5000" placeholder="Parlez de l’espace, du quartier, des petits plus…"></textarea></div><label style="display:flex;gap:8px;font-size:12px;margin:10px 0 15px"><input type="checkbox" name="attestation" value="2026-12-27.4" required> <span>Je déclare sur l’honneur avoir effectué les déclarations et obtenu les autorisations préalables requises, notamment pour le changement d’usage. Je confirme l’exactitude des informations fournies et accepte les <a href="/cgu" target="_blank" rel="noopener">CGU</a>. <a href="/confidentialite" target="_blank" rel="noopener">Données publiques et privées</a></span></label><button class="solid full">Soumettre mon annonce&nbsp; →</button></form>` , true);
 }
 
@@ -218,7 +222,7 @@ function openLegal() {window.open('/cgu','_blank','noopener')}
 async function loadApp() {
   try {
     const me = await api('/api/me'); currentUser = me.user; csrfToken = me.csrf; currentSubscription = me.subscription; 
-    updateNav(); await refreshListings();
+    updateNav(); if(location.hash==='#publier'){history.replaceState(null,'','/#hotes');openHost()} await refreshListings();
     const params = new URLSearchParams(location.search);
     if(params.get('pay')==='approved'&&params.get('token')&&currentUser){
       await post('/api/paypal/settle',{token:params.get('token')});history.replaceState(null,'','/');await openBookings();toast('Paiement PayPal confirmé.');
