@@ -339,6 +339,19 @@ const publicListings=`FROM listings l WHERE l.status='active' AND l.declaration_
       (SELECT status FROM subscriptions WHERE user_id=l.owner_id ORDER BY (status='active') DESC, updated_at DESC LIMIT 1)='active'
       ORDER BY l.created_at DESC`;
 const guides = {
+  '/location-vacances-sans-commission': {
+    label:'Comparer les frais', target:'comparateur', action:'Préparer mon annonce',
+    title:'Location de vacances sans commission ou au pourcentage ?',
+    intro:'Comparez le coût d’un abonnement à 10 € par mois avec une commission sur vos réservations. Simulez une saison pour votre gîte, chalet ou appartement.',
+    sections:[
+      ['Quel volume de réservations couvre le forfait ?', 'Pour trois mois à 10 €, le forfait coûte 30 €. Avec une commission hypothétique de 5 %, vous atteignez ce même coût à 600 € de réservations. À 400 €, la commission coûte 20 €. À 1 200 €, elle coûte 60 €. Sans réservation, le forfait reste dû pour les mois souscrits.'],
+      ['Comment comparer deux canaux de réservation ?', 'Prenez la même période et uniquement les séjours que chaque canal pourrait vous apporter. Distinguez les frais supportés par le voyageur, la commission hôte, le coût des paiements et les prestations de conciergerie. Comparez aussi les services compris et le nombre de demandes réellement reçues.'],
+      ['Où publier son annonce de location saisonnière ?', 'Un site personnel convient si vos voyageurs vous connaissent déjà. Une plateforme peut faciliter la découverte du logement. Si vous utilisez plusieurs canaux, mettez vos disponibilités à jour dès confirmation et vérifiez les dates avant chaque accord.'],
+      ['Comment préparer une réservation en direct ?', 'Précisez les couchages, le tarif total, les frais obligatoires, les horaires et les conditions d’annulation. Avant de confirmer, récapitulez par écrit les dates, le nombre de voyageurs et le mode de règlement. Sur Échappée belle, le voyageur peut régler son séjour sur place.'],
+      ['Comment essayer Échappée belle ?', 'Vous pouvez <a href="/devenir-hote">préparer votre annonce gratuitement</a>. La publication nécessite une validation et un abonnement de 10 € par mois, renouvelé automatiquement. La résiliation prend effet en fin de période payée. Aucune réservation n’est garantie.']
+    ]
+  },
+
   '/sejours': {
     label:'Guide des séjours', title:'Comparer deux locations de vacances',
     intro:'Calculez le prix total de deux séjours, frais compris, puis vérifiez les couchages, les accès et les conditions de réservation avec le propriétaire.',
@@ -351,9 +364,10 @@ const guides = {
     ], action:'Explorer les séjours', target:'sejours'
   },
   '/devenir-hote': {
-    label:'Guide des hôtes', title:'Publier une location de vacances',
+    label:'Guide des hôtes', title:'Publier une location de vacances en France à 10 € par mois',
     intro:'Propriétaires particuliers et professionnels, préparez votre annonce de location saisonnière gratuitement. La publication coûte 10 € par mois.',
     sections:[
+      ['Combien coûte la publication sans commission ?', 'Le forfait hôte de 10 € par mois reste dû même si vous ne recevez aucune réservation. <a href="/location-vacances-sans-commission">Comparer le forfait à une commission sur ma saison</a>.'],
       ['Comment déposer votre annonce','Sur la <a href="/#hotes">page des propriétaires</a>, choisissez « Créer mon annonce » puis connectez-vous. Activez votre abonnement avant de soumettre votre annonce. Indiquez la commune, le type d’hébergement, votre statut et le nombre de voyageurs. L’équipe examine la déclaration avant publication. Un abonnement actif est nécessaire pour rendre le logement visible.'],
       ['Un exemple de description précise','« Appartement de 42 m² au deuxième étage sans ascenseur. Une chambre avec lit de 160 cm et un canapé convertible dans le salon. Plage à 12 minutes à pied par un chemin en pente. Draps fournis, parking public payant à 200 m. » Remplacez chaque détail par les caractéristiques réelles de votre logement.'],
       ['Montrez le logement pièce par pièce','Commencez par une vue d’ensemble en lumière naturelle. Ajoutez une photo de chaque couchage et de la salle de bains. Indiquez si la terrasse ou le jardin est partagé.'],
@@ -435,6 +449,23 @@ function hostInvite(){
   </script>`;
 }
 function guideExtras(g,canonical){
+  if(g.target==='comparateur')return `<section class="tool"><h2>Simuler mes frais de diffusion</h2>
+  <p>Exemple modifiable. Utilisez le montant brut des réservations sur toute la période choisie. Le taux proposé est fictif.</p>
+  <div id="budget"><label>Réservations sur la période (€)<input id="volume" type="number" min="0" max="10000000" step="0.01" value="1200" required></label>
+  <label>Mois d’abonnement<input id="duration" type="number" min="1" max="12" value="3" required></label>
+  <label>Commission à comparer (%)<input id="rate" type="number" min="0" max="100" step="0.01" value="5" required></label>
+  <p aria-live="polite" id="estimate"></p></div><small>Hors autres frais. Vos chiffres restent dans cette page.</small>
+  <script>
+  const inputs=[...document.querySelectorAll('#budget input')],out=document.getElementById('estimate');
+  function estimateCosts(){
+    if(!inputs.every(i=>i.checkValidity())){out.textContent='Vérifiez les montants, la durée de 1 à 12 mois et le taux de 0 à 100 %.';return}
+    const [sum,months,rate]=inputs.map(i=>i.valueAsNumber),fixed=1000*months,fee=Math.round(Math.round(sum*100)*Math.round(rate*100)/10000);
+    const euro=n=>(n/100).toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
+    out.textContent='Forfait Échappée belle : '+euro(fixed)+' · Commission : '+euro(fee)+'. '+(fee===fixed?'Coût identique.':(fee>fixed?'Le forfait':'La commission')+' coûte '+euro(Math.abs(fee-fixed))+' de moins.');
+  }
+  inputs.forEach(i=>i.addEventListener('input',estimateCosts));estimateCosts();
+  </script></section>`;
+
   if(!g.target)return '';
   const traveller=g.target==='sejours';
   const fields=(key,caption,night,extra)=>`<fieldset><legend>${caption}</legend><label>Prix par nuit (€)<input type="number" name="p${key}" required min="0" max="100000" step="0.01" value="${night}"></label><label>Frais du séjour (€)<input type="number" name="f${key}" required min="0" max="100000" step="0.01" value="${extra}"></label><output id="sum${key}"></output></fieldset>`;
@@ -457,7 +488,7 @@ ${g.target?`<meta name="robots" content="index,follow,max-image-preview:large"><
 <style>.invite{padding:clamp(20px,4vw,36px);background:#163c46;color:white;border-radius:20px}.invite h2{margin:12px 0;font-size:30px}.invite strong{font-size:26px;color:#c5f6db}.invite a{color:white}.invite .start{display:inline-block;background:#d8eee2;color:#163c46;border-radius:28px;padding:12px 18px;text-decoration:none;margin:5px 12px 5px 0}.invite small{letter-spacing:.1em;color:#d8eee2}.spread button{font-size:15px;margin:0 6px 6px 0;padding:10px 16px}.spread{overflow-wrap:anywhere}#draft input{max-width:none}#draft textarea{min-height:145px}.tool{background:#e2f1e9;padding:clamp(16px,4vw,32px);border-radius:20px;margin-top:30px}.tool h2{margin:0}.tool label,.tool small{display:block;font-size:15px}.tool small{margin-top:8px}.tool input{max-width:15em}.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr));gap:14px}.pair fieldset{min-width:0;background:white;border:0;border-radius:14px;padding:18px;margin:0}.pair legend{background:#126861;color:white;border-radius:20px;padding:4px 14px}.pair output{font-size:24px;font-weight:750}.tool strong{display:block;margin-top:18px}#ready label{display:flex;align-items:flex-start;gap:12px;padding:10px 0;border-bottom:1px solid #bfdad0;cursor:pointer}#ready input{flex:none;width:18px;height:18px;margin:4px 0;accent-color:#126861}body{max-width:740px;margin:auto;padding:5vw 6vw;background:#f4f8f6;color:#163c46;font:17px/1.65 system-ui}a{color:#126861;font-weight:650}nav{display:flex;flex-wrap:wrap;gap:1em;font-size:14px;border-bottom:1px solid #cddfda;padding-bottom:20px}nav a:first-child{margin-right:auto;font-size:19px;text-decoration:none}h1{font-size:clamp(36px,6vw,62px);letter-spacing:-.055em;line-height:1.06;margin-bottom:16px}main>p{font-size:20px;color:#37625e}h2{font-size:22px;line-height:1.25;margin:32px 0 0}section p{margin-top:8px}input,textarea{width:100%;display:block;font:inherit;box-sizing:border-box;padding:12px;border:1px solid #9dbab4;border-radius:10px;margin:6px 0 20px}button{background:#167b76;color:white;border:0;border-radius:20px;padding:12px 24px;font:inherit;cursor:pointer}footer{margin-top:42px;border-top:1px solid #cddfda;padding:24px 0;display:flex;flex-wrap:wrap;gap:16px}main>a{display:inline-block;margin:16px 0;padding:13px 22px;color:white;background:#167b76;border-radius:28px;text-decoration:none}</style></head>
 <body><nav><a href="/">↗ Échappée belle</a>${guideLinks}</nav><main><h1>${g.title}</h1><p>${g.intro}</p>${g.target==='hotes'?hostInvite():''}${guideExtras(g,canonical)}
 ${g.sections.map(([title,body])=>`<section><h2>${title}</h2><p>${body}</p></section>`).join('')}
-${g===legalPages['/retractation']?withdrawalForm:g===legalPages['/contact']?contactForm:g.target?`<a href="/#${g.target==='hotes'?'publier':g.target}">${g.action} ↗</a>`:'<a href="/contact">Contacter l’équipe ↗</a>'}</main><footer>${legalLinks}</footer></body></html>`;
+${g===legalPages['/retractation']?withdrawalForm:g===legalPages['/contact']?contactForm:g.target?`<a href="${g.target==='comparateur'?'/devenir-hote':'/#'+(g.target==='hotes'?'publier':g.target)}">${g.action} ↗</a>`:'<a href="/contact">Contacter l’équipe ↗</a>'}</main><footer>${legalLinks}</footer></body></html>`;
 }
 
 await db.exec(`
@@ -567,7 +598,7 @@ let loginAttempts=[];
 const adminDigest=async(password,salt)=>Buffer.from(await scrypt(password,salt,64,{N:131072,r:8,p:1,maxmem:192*1024*1024}));
 let checkingPassword=false;
 const adminKey=process.env.EB_ADMIN_KEY||'';
-const adminPages=['/','/sejours','/devenir-hote'];
+const adminPages=['/',...Object.keys(guides)];
 const escapeCopy=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 async function adminRoute(req,res,path){
   res.setHeader('X-Robots-Tag','noindex, nofollow');
@@ -820,7 +851,7 @@ async function route(req, res) {
   if(path==='/robots.txt'||path==='/sitemap.xml'){
     const robots=path==='/robots.txt';
     res.writeHead(200,{'Content-Type':robots?'text/plain; charset=utf-8':'application/xml; charset=utf-8'});
-    return res.end(robots?'User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: '+origin+'/sitemap.xml\n':'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+['/',...Object.keys(guides)].map(p=>'<url><loc>'+origin+p+'</loc><lastmod>2026-12-27</lastmod></url>').join('')+'</urlset>');
+    return res.end(robots?'User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: '+origin+'/sitemap.xml\n':'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+['/',...Object.keys(guides)].map(p=>'<url><loc>'+origin+p+'</loc></url>').join('')+'</urlset>');
   }
   if(path==='/index.html'){res.writeHead(301,{Location:'/'});return res.end()}
   if(path==='/' && ['GET','HEAD'].includes(req.method)){
