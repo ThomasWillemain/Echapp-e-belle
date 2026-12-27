@@ -324,7 +324,13 @@ async function stripeHook(req,res){
   let status=sub.status;
   try {monthly(sub.items)} catch {status='inactive'}
   if(status==='active' && sub.collection_method!=='charge_automatically')status='inactive';
-  (await db.prepare('INSERT INTO subscriptions VALUES(?,?,?,?,?) ON CONFLICT(paypal_id) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at').run(randomBytes(12).toString('hex'),owner,id,status,nowIso()));
+  // A plain UPDATE preserves the mail trigger's INSERT OR IGNORE policy on reactivation.
+  // Keep the upsert for concurrent first deliveries of the same subscription.
+  if(existing) {
+    await db.prepare('UPDATE subscriptions SET status=?,updated_at=? WHERE paypal_id=? AND user_id=?').run(status,nowIso(),id,owner);
+  } else {
+    await db.prepare('INSERT INTO subscriptions VALUES(?,?,?,?,?) ON CONFLICT(paypal_id) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at').run(randomBytes(12).toString('hex'),owner,id,status,nowIso());
+  }
   (await db.prepare('INSERT OR IGNORE INTO webhook_events VALUES(?,?)').run(event.id,nowIso()));
   return done();
 }
