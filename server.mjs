@@ -375,7 +375,9 @@ const legalPages={
  ['Destinataires et visibilité','L’équipe autorisée gère les comptes et les demandes. Le nom de l’hôte, son statut, les coordonnées professionnelles déclarées, le numéro d’enregistrement, les photos, la description et les notes agrégées sont publics. Le statut de résidence principale et l’horodatage de la déclaration sont réservés à l’administration pour le contrôle des obligations légales et aux autorités habilitées sur demande légitime. Les participants au séjour accèdent aux échanges et aux informations nécessaires à sa gestion. Évitez les documents d’identité, coordonnées bancaires et informations sensibles dans les annonces et messages.'],
  ['Paiements et obligations légales','Stripe traite les abonnements. Les séjours se règlent directement à l’hôte. Nous conservons les identifiants de transaction, montants, statuts et références de remboursement nécessaires à l’exécution du service, à la gestion des litiges et aux obligations comptables. Les formulaires bancaires sont hébergés par les prestataires. Consultez les politiques de <a href="https://stripe.com/fr/privacy">Stripe</a>.'],
  ['Confirmations par e-mail','Pour exécuter le service, les confirmations liées à votre compte, vos annonces, abonnements et réservations sont transmises à votre adresse via Google Apps Script et Gmail. Ces messages sont transactionnels. Le journal de suivi du site conserve les références techniques pendant 30 jours.'],
- ['Hébergement et transferts','Render héberge l’application et Turso les données. Le chargement des polices Google Fonts et des illustrations Unsplash peut communiquer à ces services votre adresse IP et des informations sur le navigateur. Certains prestataires interviennent hors de l’Espace économique européen, notamment aux États-Unis. Pour les transferts hors EEE, les garanties à vérifier selon le prestataire sont une décision d’adéquation (dont le cadre UE–États-Unis pour les organismes certifiés) ou les clauses contractuelles types de la Commission européenne et les mesures complémentaires nécessaires. Utilisez le formulaire de contact pour connaître les pays concernés et demander une copie des garanties applicables.'],
+ ['Hébergement et transferts','Le serveur Render est situé à Francfort, en Allemagne. Turso héberge la base de données. Le site utilise les polices de votre appareil et sert ses illustrations depuis son propre domaine. Le serveur récupère les illustrations auprès d’Unsplash sans lui transmettre votre adresse IP, vos cookies ou les informations de votre compte.'],
+ ['Accès depuis des pays tiers','Les services techniques, la maintenance, les confirmations par Google et la facturation par Stripe peuvent impliquer un traitement hors de l’Espace économique européen, notamment aux États-Unis. Les coordonnées et contenus utiles à chaque service sont précisés ci-dessus. Une localisation européenne du serveur ne garantit pas que tous les accès restent dans l’EEE.'],
+ ['Garanties et demandes de copie','Les documents de <a href="https://render.com/dpa">Render</a>, <a href="https://turso.tech/docs/turso-dpa.pdf">Turso</a> et <a href="https://stripe.com/en-fr/legal/dpa/faqs">Stripe</a> prévoient notamment des clauses contractuelles types pour certains transferts. Une décision d’adéquation peut aussi couvrir le destinataire dans les limites de son champ. La couverture contractuelle des confirmations par Gmail reste à vérifier. Pour obtenir les pays concernés et une copie des garanties applicables à vos données, <a href="/contact">contactez Prenium Studio</a>.'],
  ['Sécurité et mesure de fréquentation','Notre intérêt légitime à sécuriser et maintenir le service justifie le contrôle des tentatives de connexion et la gestion des incidents. Les compteurs de fréquentation enregistrent une date, une page et un total, sans identifiant individuel. Le tableau de bord présente les 30 derniers jours.'],
  ['Cookies et stockage local','Le cookie eb_session permet de rester connecté pendant 14 jours au maximum. La déconnexion le supprime. Le choix de langue est enregistré dans votre navigateur sous echappeebelle_locale jusqu’à modification ou effacement. Vous pouvez effacer ces données dans les réglages du navigateur. La session administrateur dure 30 minutes au maximum.'],
  ['Conservation','Les données de compte et de publication restent dans la base tant que le compte existe. Les demandes de fermeture et d’effacement sont traitées manuellement. Les déclarations de nuitées et de plafonds accompagnent l’annonce pour contrôler les limites locales. Le journal des confirmations est purgé après 30 jours et les sessions expirées sont nettoyées chaque jour. Les échanges et opérations nécessaires à une réservation, à une contestation ou à une obligation légale peuvent être conservés jusqu’à son règlement ou à l’expiration du délai applicable. Les pièces comptables doivent être archivées dix ans après la clôture de l’exercice. Les demandes envoyées par le formulaire sont conservées au maximum douze mois dans la boîte de contact.'],
@@ -516,7 +518,7 @@ async function adminRoute(req,res,path){
   res.setHeader('Referrer-Policy','no-referrer');
   if(path==='/admin' && req.method==='GET'){
     const nonce=randomBytes(20).toString('hex');
-    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; script-src 'nonce-"+nonce+"'; img-src data: https:; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"});
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; script-src 'nonce-"+nonce+"'; img-src 'self' data:; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"});
     return res.end(adminHtml.replace('NONCE_TOKEN',nonce));
   }
   if(req.method!=='POST'||req.headers.origin!==new URL(BASE_URL).origin||req.headers['content-type']!=='application/json')throw fail(403,'Requête refusée.');
@@ -706,6 +708,22 @@ window.addEventListener('pagehide',reset)
 async function route(req, res) {
   const url = new URL(req.url, BASE_URL);
   const path = url.pathname;
+  if(/^\/illustrations\/[0-5]\.jpg$/.test(path)){
+    const index=Number(path.split('/').pop()[0]);
+    let photo=artCache.get(index);
+    if(!photo){
+      photo=fetch(artSources[index],{redirect:'error',headers:{Accept:'image/jpeg'},signal:AbortSignal.timeout(12000)}).then(async r=>{
+        if(!r.ok||!/^image\/(?:jpeg|webp|avif)/.test(r.headers.get('content-type')||''))throw Error('Illustration indisponible');
+        return {type:r.headers.get('content-type'),bytes:Buffer.from(await r.arrayBuffer())};
+      });
+      artCache.set(index,photo);
+    }
+    try{
+      const data=await photo;
+      res.writeHead(200,{'Content-Type':data.type,'Cache-Control':'public, max-age=604800','X-Content-Type-Options':'nosniff'});
+      return res.end(data.bytes);
+    }catch{artCache.delete(index);res.writeHead(503,{'Cache-Control':'no-store'});return res.end();}
+  }
   if(path==='/api/mail-worker')return mailWorker(req,res);
   if(path==='/admin'||path.startsWith('/admin/'))return adminRoute(req,res,path);
   if(req.method==='GET'&&adminPages.includes(path)){
@@ -755,7 +773,7 @@ async function route(req, res) {
     if(google&&/^[\w-]+$/.test(google))html=html.replace('</head>','<meta name="google-site-verification" content="'+google+'"></head>');
     if(!remote)html=html.replace('<body>','<body><aside style="background:#143f40;color:white;text-align:center;padding:9px;font:14px system-ui">Démo gratuite · Données temporaires · Paiements désactivés · Utilisez des données fictives</aside>');
     else if(!stripeReady())html=html.replace('<body>','<body><aside style="text-align:center;padding:8px">Abonnements en cours de configuration · Paiements indisponibles</aside>');
-    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self' https: data:; style-src 'self' 'unsafe-inline' https:; script-src 'self' 'unsafe-inline' https:; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'",'X-Content-Type-Options':'nosniff'});
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'",'X-Content-Type-Options':'nosniff'});
     return res.end(html);
   }
   if(!remote && req.method==='POST' && /^\/api\/(subscriptions|bookings|stripe|paypal)(\/|$)/.test(path))throw fail(403,'Paiements désactivés en démonstration.');
@@ -844,7 +862,7 @@ async function route(req, res) {
     const type = String(data.type || ''); const description = String(data.description || '').trim().slice(0, 5000);
     const price = Number(data.price); const images = Array.isArray(data.images) ? data.images.slice(0,3) : [];
     if (title.length < 3 || place.length < 2 || !allowedTypes.has(type) || !Number.isFinite(price) || price < 1 || price > 10000 || description.length < 20) throw fail(400, 'Vérifiez le titre, le lieu, le type, le prix et la description.');
-    if (images.some(x => typeof x !== 'string' || x.length > 3_000_000 || (!x.startsWith('data:image/') && !/^https:\/\//.test(x)))) throw fail(400, 'Une photo a un format ou une taille non valide.');
+    if (images.some(x => typeof x !== 'string' || x.length > 3_000_000 || !/^data:image\/(?:jpeg|png|webp);base64,/i.test(x))) throw fail(400, 'Une photo a un format ou une taille non valide.');
     const id = randomBytes(12).toString('hex');
     const declared=JSON.parse(declaration);
     if(declared.category==='Meublé en France'&&await db.prepare("SELECT id FROM listings WHERE json_extract(declaration_json,'$.registration')=? AND status!='removed'").get(declared.registration))throw fail(409,'Ce numéro est déjà associé à une annonce. Contactez l’équipe pour une correction.');
@@ -1001,11 +1019,12 @@ async function serveStatic(req,res,path) {
   if(file!==PUBLIC_DIR&&!file.startsWith(`${PUBLIC_DIR}${sep}`))return json(res,400,{error:'Adresse invalide.'});
   try{
     const info=await stat(file);if(!info.isFile())throw new Error('not a file');
-    const data=await readFile(file);res.writeHead(200,{'Content-Type':mimeTypes[extname(file).toLowerCase()]||'application/octet-stream','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self' https: data:; img-src 'self' https: data:; style-src 'self' 'unsafe-inline' https:; script-src 'self' 'unsafe-inline' https:; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'",'Referrer-Policy':'strict-origin-when-cross-origin'});res.end(req.method==='HEAD'?undefined:data);
+    const data=await readFile(file);res.writeHead(200,{'Content-Type':mimeTypes[extname(file).toLowerCase()]||'application/octet-stream','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer'});res.end(req.method==='HEAD'?undefined:data);
   }catch{return json(res,404,{error:'Page introuvable.'});}
 }
 
 const windows=new Map();
+const artCache=new Map(),artSources=["https://images.unsplash.com/photo-1571896349842-33c89424de2d?fm=jpg&fit=crop&w=1200&h=630","https://images.unsplash.com/photo-1571896349842-33c89424de2d?fm=jpg&fit=crop&w=1400&q=90","https://images.unsplash.com/photo-1534528741775-53994a69daeb?fm=jpg&fit=crop&w=80&q=80","https://images.unsplash.com/photo-1500648767791-00dcc994a43e?fm=jpg&fit=crop&w=80&q=80","https://images.unsplash.com/photo-1531123897727-8f129e1688ce?fm=jpg&fit=crop&w=80&q=80","https://images.unsplash.com/photo-1510414842594-a61c69b5ae57?fm=jpg&fit=crop&w=1200&q=90"];
 const server=http.createServer(async(req,res)=>{
   const ip=req.socket.remoteAddress||'unknown';const now=Date.now();const bucket=windows.get(ip)||[];const recent=bucket.filter(t=>now-t<60_000);if(recent.length>=120)return json(res,429,{error:'Trop de requêtes. Réessayez dans une minute.'});recent.push(now);windows.set(ip,recent);
   try{await route(req,res);}catch(error){const status=error.status||500;if(status>=500)console.error(error);if(!res.headersSent)json(res,status,{error:status>=500?"Service temporairement indisponible.":error.message||'Une erreur est survenue.',code:error.code});else res.end();}
