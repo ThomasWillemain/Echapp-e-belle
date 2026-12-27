@@ -160,17 +160,53 @@ for(const [table,column] of [['users','terms_version'],['listings','declaration_
     catch(error){if(!/duplicate column name/i.test(error.message))throw error}
   }
 }
-const termsVersion='2026-12-27.2';
+const termsVersion='2026-12-27.3';
+function validNumber(n){
+ return /^(?:\d{2}|2[AB])\d{9}[A-Z0-9]{2}$/.test(n)&&!/^00|^(.)\1{12}$/.test(n);
+}
+const currentYear=()=>Number(new Intl.DateTimeFormat('fr',{year:'numeric',timeZone:'Europe/Paris'}).format(new Date()));
+function annualDeclaration(d){
+ const y=currentYear(), cap=Number(d.cap);
+ if(+d.year!==y||!Number.isInteger(cap)||cap<90||cap>120)throw fail(400,'Actualisez le formulaire et indiquez le plafond communal de 90 à 120 jours.');
+ const entries={};
+ for(const [year,value] of [[y,d.outside],[y+1,d.nextOutside]]){
+   if(!/^\d{1,3}$/.test(String(value))||Number(value)>366)throw fail(400,'Renseignez les nuits hors plateforme pour chaque année, y compris zéro.');
+   entries[year]={cap,outside:Number(value)};
+ }
+ return entries;
+}
+// Compare both years inside the INSERT so competing requests cannot overspend a quota.
+function checkNights(listing,start,end,exclude=''){
+ const d=JSON.parse(listing.declaration_json);
+ if(d.category!=='Meublé en France')return {sql:'',args:[]};
+ if(!validNumber(d.registration)||!['Oui','Non'].includes(d.residence))throw fail(409,'Déclaration à vérifier.');
+ if(d.residence!=='Oui')return {sql:'',args:[]};
+ let sql=' AND EXISTS (SELECT 1 FROM listings WHERE id=? AND status=\'active\' AND declaration_json=?)',args=[listing.id,listing.declaration_json];
+ for(let y=+start.slice(0,4);y<=+end.slice(0,4);y++){
+  const lo=y+'-01-01',hi=(y+1)+'-01-01';
+  if(end<=lo)break;
+  const q=d.quotas?.[y];
+  if(!q||!Number.isInteger(q.cap)||q.cap<90||q.cap>120||!Number.isInteger(q.outside)||q.outside<0)throw fail(409,'Plafond à confirmer par l’hôte pour '+y+'.');
+  const requested=(Date.parse(end<hi?end:hi)-Date.parse(start>lo?start:lo))/86400000;
+  sql+=` AND (SELECT coalesce(sum(julianday(min(b.ends_on,?))-julianday(max(b.starts_on,?))),0)
+    FROM bookings b JOIN listings l ON b.listing_id=l.id
+    WHERE b.id<>? AND json_extract(l.declaration_json,'$.registration')=? AND b.status IN ('confirmed','pending')
+    AND b.starts_on<? AND b.ends_on>?)<=?`;
+  args.push(hi,lo,exclude,d.registration,hi,lo,q.cap-q.outside-requested);
+ }
+ return {sql,args};
+}
 function listingDeclaration(data){
   const hostType=String(data.hostType||''),category=String(data.category||''),capacity=Number(data.capacity);
-  const registration=String(data.registration||'').trim();
+  const registration=category==='Meublé en France'?String(data.registration||'').replace(/\s/g,'').toUpperCase():String(data.registration||'').trim();
   const professional=hostType==='Professionnel'?String(data.professional||'').trim():'';
   const residence=category==='Meublé en France'?String(data.residence||''):'';
   if(!['Particulier','Professionnel'].includes(hostType)||!['Meublé en France','Autre hébergement en France','Hébergement hors de France'].includes(category)||!Number.isInteger(capacity)||capacity<1||capacity>16)throw fail(400,'Précisez le statut du loueur, la catégorie et la capacité.');
   if(hostType==='Professionnel'&&(professional.length<15||professional.length>600))throw fail(400,'Complétez vos informations professionnelles publiques.');
-  if(registration.length>80||category==='Meublé en France'&&(!/^[A-Za-z0-9 ._-]{5,80}$/.test(registration)||!['Oui','Non'].includes(residence)))throw fail(400,'Indiquez le numéro de déclaration et le statut de résidence principale.');
+  if(registration.length>80||category==='Meublé en France'&&(!validNumber(registration)||!['Oui','Non'].includes(residence)))throw fail(400,'Vérifiez les 13 caractères du numéro de meublé et le statut de résidence principale.');
+  const quotas=residence==='Oui'?annualDeclaration(data):null;
   if(data.attestation!==termsVersion)throw fail(400,'La déclaration de l’hôte est nécessaire.');
-  return JSON.stringify({hostType,category,capacity,professional,registration,residence,version:termsVersion,declaredAt:nowIso()});
+  return JSON.stringify({hostType,category,capacity,professional,registration,residence,quotas,version:termsVersion,declaredAt:nowIso()});
 }
 async function listingRow(row) {
   const {hostType,capacity,registration,professional}=JSON.parse(row.declaration_json||'{}');
@@ -298,7 +334,7 @@ const guides = {
     sections:[
       ['Pour partir à pied','En bord de mer, demandez à votre hôte le temps de marche réel jusqu’à la plage. Sur une île, vérifiez aussi les horaires du dernier bateau et la distance entre le débarcadère et le logement.'],
       ['Pour séjourner au vert','En montagne, repérez le départ des sentiers et les accès en hiver. À la campagne, vérifiez la distance des commerces et les possibilités de stationnement si vous arrivez tard.'],
-      ['Pour comparer deux annonces','Sélectionnez le même nombre de voyageurs et les mêmes dates. Pour trois nuits à 80 € la nuit, comptez 240 € avant les éventuels frais indiqués. Vérifiez le total, les couchages et les conditions d’annulation avant de vous engager.']
+      ['Pour comparer deux annonces','Sélectionnez le même nombre de voyageurs et les mêmes dates. Pour trois nuits à 80 € la nuit, comptez 240 € avant les éventuels frais indiqués. Vérifiez le total, les couchages et les conditions d’annulation avant de vous engager. La demande est gratuite et valable 48 heures au maximum. Signez un contrat écrit avec le propriétaire et payez-le directement à l’arrivée. Ne versez aucune avance.']
     ], action:'Explorer les séjours', target:'sejours'
   },
   '/devenir-hote': {
@@ -307,7 +343,7 @@ const guides = {
     sections:[
       ['Montrez le logement pièce par pièce','Commencez par une vue d’ensemble en lumière naturelle. Ajoutez une photo de chaque couchage et de la salle de bains. Indiquez si la terrasse ou le jardin est partagé.'],
       ['Précisez les détails pratiques','Un canapé convertible dans le salon et une chambre fermée ne répondent pas aux mêmes besoins. Décrivez la répartition des lits, les escaliers et le trajet depuis le stationnement.'],
-      ['Préparez la mise en ligne','Vérifiez votre prix par nuit et bloquez les dates indisponibles. L’abonnement hôte coûte 10 € par mois via Stripe. Il est distinct du paiement des séjours par les voyageurs.']
+      ['Préparez la mise en ligne','Vérifiez votre prix par nuit et vos disponibilités avant de signer un contrat. L’abonnement hôte coûte 10 € par mois via Stripe. Vous recevez le règlement du séjour directement à l’arrivée, sans encaissement par le site.']
     ], action:'Accéder à la création d’annonce', target:'hotes'
   }
 };
@@ -325,11 +361,11 @@ const legalPages={
  ['Rôle de chacun','La prestation de services numériques de Prenium Studio comprend les outils de publication, de messagerie et de réservation. L’hôte propose et fournit le séjour. Le contrat d’hébergement lie le voyageur à l’hôte. Vérifiez son statut professionnel ou particulier, les équipements, l’accessibilité et le prix avant tout engagement. Les protections propres aux contrats de consommation dépendent notamment du statut du prestataire.'],
  ['Compte et sécurité','Vous devez avoir la capacité de conclure le contrat, communiquer des informations exactes et garder vos identifiants confidentiels. Signalez sans délai tout accès non autorisé. Vous pouvez demander la fermeture du compte via le formulaire de contact. Vérifiez séparément le sort des séjours en cours et de votre abonnement.'],
  ['Publication et classement','L’hôte doit disposer du droit de louer et respecter les obligations locales, notamment les déclarations, autorisations, règles de sécurité et taxes applicables. Il précise dans son annonce son statut, la capacité réelle, les frais et les restrictions. Les photos doivent être fidèles et utilisées avec autorisation. La publication exige un abonnement actif et la validation de l’équipe. Les annonces visibles sont classées de la plus récente à la plus ancienne, puis filtrées par destination et catégorie. Aucun supplément ne permet de remonter dans le classement.'],
- ['Déclaration de l’hôte','Avant toute publication, l’hôte déclare sur l’honneur avoir accompli les formalités applicables, notamment la déclaration et, le cas échéant, l’autorisation préalable de changement d’usage. Pour un meublé en France, il précise si le bien est sa résidence principale et fournit son numéro de déclaration. Il respecte les plafonds de nuitées applicables dans sa commune. Il communique tout changement ou demande de retrait via le formulaire de contact.'],
- ['Abonnement des propriétaires','Le service de publication coûte 10 € par mois avec renouvellement mensuel via Stripe. Le montant et les conditions du paiement sont affichés avant validation. La souscription ne garantit aucune réservation. Depuis votre espace, choisissez Abonnement propriétaire puis Résilier mon abonnement. La résiliation est demandée pour la fin de la période payée. Les annonces cessent alors d’être visibles. La suppression d’une annonce ou la suspension du compte ne résilie pas automatiquement l’abonnement.'],
+ ['Déclaration de l’hôte','Avant toute publication, l’hôte déclare sur l’honneur avoir accompli les formalités applicables, notamment la déclaration et, le cas échéant, l’autorisation préalable de changement d’usage. Pour un meublé en France, il précise si le bien est sa résidence principale et fournit son numéro de déclaration. Pour une résidence principale, il vérifie auprès de la mairie le plafond annuel (120 jours, réduit localement jusqu’à 90) et actualise les nuits réservées ailleurs dans Mes logements avant toute nouvelle demande. Les demandes en cours et les séjours confirmés comptent par année civile. Chaque année, actualisez la déclaration pour ouvrir la suivante. Toute dérogation nécessite un examen préalable. Il communique tout changement ou demande de retrait via le formulaire de contact.'],
+ ['Abonnement des propriétaires','Le service de publication coûte 10 € par mois avec renouvellement mensuel via Stripe. Le montant et les conditions du paiement sont affichés avant validation. La souscription ne garantit aucune réservation. Depuis votre espace, choisissez Abonnement propriétaire puis Résilier mon abonnement. La résiliation est demandée pour la fin de la période payée. La date effective est communiquée par e-mail. Les annonces cessent alors d’être visibles. La suppression d’une annonce ou la suspension du compte ne résilie pas automatiquement l’abonnement.'],
  ['Rétractation','Si vous souscrivez l’abonnement à distance comme consommateur, vous pouvez en principe vous rétracter dans les 14 jours suivant la conclusion du contrat. Envoyez via le <a href="/retractation">formulaire de rétractation</a> ou par courrier une déclaration claire avec votre nom, votre e-mail et la date de souscription. Exemple à adapter — Je vous notifie ma rétractation de l’abonnement Échappée belle souscrit le …, au nom de …, à la date du … . Un montant proportionnel au service déjà fourni peut être dû en cas de demande expresse d’exécution anticipée dans les conditions légales. L’hébergement touristique à dates déterminées ne bénéficie pas du délai légal de rétractation de 14 jours, conformément à l’article L. 221-28, 12° du Code de la consommation.'],
- ['Réserver et payer','Les séjours vont de 1 à 90 nuits. Le tarif par nuit est multiplié par le nombre de nuits. Vérifiez les dates, la capacité et le montant total avant validation. Lorsque le paiement est disponible, PayPal traite le règlement destiné à l’hôte connecté. Seul un séjour confirmé dans votre espace vaut confirmation de réservation. Une tentative de paiement en attente peut bloquer les dates pendant 30 minutes.'],
- ['Annuler un séjour','Dans vos réservations, choisissez Annuler. Le délai est calculé à partir de midi UTC le jour de l’arrivée, indépendamment de l’heure de remise des clés. À partir de 168 heures de préavis, le remboursement est intégral. De 48 heures incluses à moins de 168 heures, il est de 50 %. En dessous de 48 heures, aucun remboursement contractuel n’est prévu pour le voyageur. Si l’hôte annule, le remboursement est intégral. Ces règles s’appliquent aux montants encaissés, sous réserve des droits impératifs. Les délais de crédit dépendent de PayPal et de votre banque.'],
+ ['Demande et règlement direct','Une demande de 1 à 90 nuits, sans engagement, expire après 48 heures au plus tard. Avant confirmation, l’hôte et le voyageur concluent directement un contrat écrit précisant le descriptif, les dates, le prix total, les taxes, les conditions d’annulation et les moyens de règlement. L’hôte enregistre ensuite leur accord dans Mes logements. Le voyageur règle directement l’hôte à l’arrivée, par exemple par carte sur son terminal, et demande un reçu. Aucun acompte, encaissement, dépôt ou garantie de paiement sur Échappée belle. Ne communiquez jamais de données bancaires par messagerie.'],
+ ['Annulation','Avant le jour d’arrivée, signalez toute annulation dans votre tableau de bord et à votre cocontractant. Les conditions du contrat écrit et les droits impératifs restent applicables. Les parties règlent directement tout différend concernant les sommes dues.'],
  ['Messages, avis et modération','Utilisez la messagerie pour organiser le séjour. Le harcèlement, les discriminations, les faux avis et les annonces trompeuses sont interdits. Un voyageur peut déposer un seul avis par réservation confirmée après la fin du séjour. Les notes contribuent à la moyenne du logement. Une annonce peut être masquée ou retirée et un compte suspendu en cas de manquement. Vous pouvez signaler une difficulté ou contester une décision via le formulaire de contact.'],
  ['Réclamations et litiges','Contactez l’hôte pour les difficultés relatives au logement et Prenium Studio pour le fonctionnement du site ou la facturation de l’abonnement. Conservez votre référence de réservation. Après réclamation écrite infructueuse, un consommateur peut saisir gratuitement le médiateur compétent. Les droits impératifs et les voies de recours devant les juridictions compétentes restent ouverts.']
  ]},
@@ -337,12 +373,12 @@ const legalPages={
  ['Responsable du traitement',publisherInfo],
  ['Compte et réservation','Pour exécuter le contrat ou préparer un séjour à votre demande, nous utilisons le nom, l’adresse e-mail, la version des conditions acceptées, une empreinte sécurisée du mot de passe, les annonces, les photos, les dates, le nombre de voyageurs et les échanges utiles. Sans les informations obligatoires, la fonction correspondante ne peut pas être fournie. La consultation du catalogue reste accessible sans compte. Pour toute question sur l’utilisation de vos données, consultez les coordonnées du responsable ci-dessus.'],
  ['Destinataires et visibilité','L’équipe autorisée gère les comptes et les demandes. Le nom de l’hôte, son statut, les coordonnées professionnelles déclarées, le numéro d’enregistrement, les photos, la description et les notes agrégées sont publics. Le statut de résidence principale et l’horodatage de la déclaration sont réservés à l’administration pour le contrôle des obligations légales et aux autorités habilitées sur demande légitime. Les participants au séjour accèdent aux échanges et aux informations nécessaires à sa gestion. Évitez les documents d’identité, coordonnées bancaires et informations sensibles dans les annonces et messages.'],
- ['Paiements et obligations légales','Stripe traite les abonnements. PayPal intervient pour les comptes vendeurs et les réservations lorsque ce service est activé. Nous conservons les identifiants de transaction, montants, statuts et références de remboursement nécessaires à l’exécution du service, à la gestion des litiges et aux obligations comptables. Les formulaires bancaires sont hébergés par les prestataires. Consultez les politiques de <a href="https://stripe.com/fr/privacy">Stripe</a> et de <a href="https://www.paypal.com/fr/legalhub/paypal/privacy-full">PayPal</a>.'],
+ ['Paiements et obligations légales','Stripe traite les abonnements. Les séjours se règlent directement à l’hôte. Nous conservons les identifiants de transaction, montants, statuts et références de remboursement nécessaires à l’exécution du service, à la gestion des litiges et aux obligations comptables. Les formulaires bancaires sont hébergés par les prestataires. Consultez les politiques de <a href="https://stripe.com/fr/privacy">Stripe</a>.'],
  ['Confirmations par e-mail','Pour exécuter le service, les confirmations liées à votre compte, vos annonces, abonnements et réservations sont transmises à votre adresse via Google Apps Script et Gmail. Ces messages sont transactionnels. Le journal de suivi du site conserve les références techniques pendant 30 jours.'],
- ['Hébergement et transferts','Render héberge l’application et Turso les données. Le chargement des polices Google Fonts et des illustrations Unsplash peut communiquer à ces services votre adresse IP et des informations sur le navigateur. Certains prestataires interviennent hors de l’Espace économique européen, notamment aux États-Unis. Demandez via le formulaire de contact les pays et les garanties applicables à votre traitement.'],
+ ['Hébergement et transferts','Render héberge l’application et Turso les données. Le chargement des polices Google Fonts et des illustrations Unsplash peut communiquer à ces services votre adresse IP et des informations sur le navigateur. Certains prestataires interviennent hors de l’Espace économique européen, notamment aux États-Unis. Pour les transferts hors EEE, les garanties à vérifier selon le prestataire sont une décision d’adéquation (dont le cadre UE–États-Unis pour les organismes certifiés) ou les clauses contractuelles types de la Commission européenne et les mesures complémentaires nécessaires. Utilisez le formulaire de contact pour connaître les pays concernés et demander une copie des garanties applicables.'],
  ['Sécurité et mesure de fréquentation','Notre intérêt légitime à sécuriser et maintenir le service justifie le contrôle des tentatives de connexion et la gestion des incidents. Les compteurs de fréquentation enregistrent une date, une page et un total, sans identifiant individuel. Le tableau de bord présente les 30 derniers jours.'],
  ['Cookies et stockage local','Le cookie eb_session permet de rester connecté pendant 14 jours au maximum. La déconnexion le supprime. Le choix de langue est enregistré dans votre navigateur sous echappeebelle_locale jusqu’à modification ou effacement. Vous pouvez effacer ces données dans les réglages du navigateur. La session administrateur dure 30 minutes au maximum.'],
- ['Conservation','Les données de compte et de publication restent dans la base tant que le compte existe. Les demandes de fermeture et d’effacement sont traitées manuellement. Les échanges et opérations nécessaires à une réservation, à une contestation ou à une obligation légale peuvent être conservés jusqu’à son règlement ou à l’expiration du délai applicable. Les demandes envoyées par le formulaire sont conservées au maximum douze mois dans la boîte de contact.'],
+ ['Conservation','Les données de compte et de publication restent dans la base tant que le compte existe. Les demandes de fermeture et d’effacement sont traitées manuellement. Les déclarations de nuitées et de plafonds accompagnent l’annonce pour contrôler les limites locales. Le journal des confirmations est purgé après 30 jours et les sessions expirées sont nettoyées chaque jour. Les échanges et opérations nécessaires à une réservation, à une contestation ou à une obligation légale peuvent être conservés jusqu’à son règlement ou à l’expiration du délai applicable. Les pièces comptables doivent être archivées dix ans après la clôture de l’exercice. Les demandes envoyées par le formulaire sont conservées au maximum douze mois dans la boîte de contact.'],
  ['Vos droits','Vous pouvez demander l’accès, la rectification, l’effacement, la limitation, la portabilité lorsque celle-ci s’applique, ou vous opposer à un traitement fondé sur l’intérêt légitime. Adressez votre demande via le formulaire de contact avec l’e-mail du compte. En cas de doute raisonnable, un justificatif adapté pourra être demandé. Vous pouvez aussi déposer une <a href="https://www.cnil.fr/fr/plaintes">réclamation auprès de la CNIL</a>.']
  ]},
  '/contact':{label:'Contact',title:'Contacter Prenium Studio',intro:'Pour une réclamation, une demande sur vos données ou un signalement, écrivez à l’équipe d’Échappée belle.',sections:[]}
@@ -394,6 +430,10 @@ for(const [kind,event,uid,ref,when] of [
  ['subscribed','INSERT ON subscriptions','NEW.user_id','NEW.paypal_id',"NEW.status='active' AND NEW.paypal_id LIKE 'sub_%'"],
  ['activated','UPDATE OF status ON subscriptions','NEW.user_id','NEW.paypal_id',"NEW.status='active' AND OLD.status<>'active' AND NEW.paypal_id LIKE 'sub_%'"],
  ['ended','UPDATE OF status ON subscriptions','NEW.user_id','NEW.paypal_id',"NEW.status IN ('canceled','cancelled') AND NEW.status<>OLD.status AND NEW.paypal_id LIKE 'sub_%'"],
+ ...['guest','owner'].flatMap(role=>[
+   [role+'_requested','INSERT ON bookings','NEW.'+role+'_id','NEW.id',"NEW.status='pending' AND NEW.paypal_order_id IS NULL"],
+   [role+'_withdrawn','UPDATE OF status ON bookings','NEW.'+role+'_id','NEW.id',"OLD.status='pending' AND NEW.status IN ('cancelled','expired') AND NEW.paypal_order_id IS NULL"]
+ ]),
  ...['guest','owner'].flatMap(role=>['confirmed','cancelled'].map(status=>[role+'_'+status,'UPDATE OF status ON bookings','NEW.'+role+'_id','NEW.id',"NEW.status='"+status+"' AND OLD.status='"+(status==='confirmed'?'pending':'confirmed')+"'"]))
 ]){
  await db.prepare(`CREATE TRIGGER IF NOT EXISTS eb_mail_${kind} AFTER ${event} WHEN ${when}
@@ -407,15 +447,30 @@ const mailTexts={
  ending:['Résiliation enregistrée','Votre demande de résiliation a été enregistrée par Stripe. La publication reste accessible jusqu’à la fin de la période payée.'],
  ended:['Abonnement terminé','Votre abonnement hôte est terminé. Vos annonces nécessitent un abonnement actif pour être visibles.']
 };
+function endNotice(ts){
+ const date=new Intl.DateTimeFormat('fr-FR',{dateStyle:'long',timeStyle:'short',timeZone:'Europe/Paris'}).format(new Date(ts*1000));
+ return 'Résiliation enregistrée. Fin effective de votre abonnement le '+date+' (heure de Paris). À cette date, vos annonces ne seront plus visibles et le renouvellement automatique cessera.';
+}
+async function scheduleEnd(user,sub){
+ const result=await stripe('subscriptions/'+sub,{cancel_at_period_end:'true'});
+ if(!result.cancel_at_period_end)throw fail(409,'Résiliation non confirmée.');
+ const ts=result.cancel_at||result.current_period_end||result.items?.data?.[0]?.current_period_end;
+ if(!Number.isSafeInteger(ts)||ts<1)throw fail(502,'Résiliation enregistrée chez Stripe, date indisponible. Réessayez ou contactez le support.');
+ const message=endNotice(ts);
+ await db.prepare("INSERT OR IGNORE INTO mail_outbox(user_id,kind,ref) VALUES(?,'ending',?)").run(user,sub+':'+ts);
+ return {message,effectiveAt:new Date(ts*1000).toISOString()};
+}
 async function mailContent(row){
  let content=mailTexts[row.kind==='activated'?'subscribed':row.kind];
+ if(row.kind==='ending'&&/:\d+$/.test(row.ref))content=['Résiliation enregistrée',endNotice(Number(row.ref.split(':').pop()))];
  if(!content){
    const b=await db.prepare('SELECT starts_on,ends_on,total_cents,refund_cents FROM bookings WHERE id=? AND (guest_id=? OR owner_id=?)').get(row.ref,row.user_id,row.user_id);
    if(!b)return null;
    const cancelled=row.kind.endsWith('_cancelled'),host=row.kind.startsWith('owner_');
    if(![b.starts_on,b.ends_on].every(date=>/^\d{4}-\d{2}-\d{2}$/.test(date)))return null;
    const period='Du '+b.starts_on+' au '+b.ends_on+' · '+money(b.total_cents)+' €.';
-   content=[cancelled?'Réservation annulée':host?'Nouvelle réservation confirmée':'Séjour confirmé',period+'\nRéférence '+row.ref+'\n'+(cancelled?'Annulation enregistrée. Montant du remboursement prévu : '+money(b.refund_cents)+' €. Consultez PayPal pour son suivi.':host?'Un voyageur a réservé votre logement. Retrouvez les détails dans votre espace hôte.':'Votre paiement a été confirmé. Retrouvez le séjour dans vos réservations.')];
+   const request=row.kind.endsWith('_requested'),closed=cancelled||row.kind.endsWith('_withdrawn');
+   content=[closed?'Séjour annulé ou demande expirée':request?(host?'Nouvelle demande de séjour':'Demande envoyée'):'Séjour confirmé',period+'\nRéférence '+row.ref+'\n'+(closed?'Le site ne gère aucun règlement de séjour. Consultez votre accord écrit.':(request?'Demande sans engagement, valable au maximum 48 h. Convenez par écrit du contrat et du prix avant confirmation par l’hôte. ':'')+'Règlement directement à l’hôte à l’arrivée. Aucun débit sur le site. Ne versez aucune avance.')];
  }
  return {to:row.email,subject:'Échappée belle — '+content[0],body:'Bonjour,\n\n'+content[1]+'\n\nMon espace : '+mailUrl+'\nConditions : '+mailUrl+'cgu\nContact : '+mailUrl+'contact\n\nÉchappée belle · Prenium Studio'};
 }
@@ -518,15 +573,21 @@ async function adminRoute(req,res,path){
         await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
       }else await db.prepare('DELETE FROM suspended WHERE user_id=?').run(id);
     }else if(['active','hidden','removed'].includes(action)){
-      if(action==='active'&&!(await db.prepare('SELECT id FROM listings WHERE id=? AND declaration_json IS NOT NULL').get(id)))throw fail(409,'Déclaration de l’hôte manquante.');
+      if(action==='active'){
+        const row=await db.prepare('SELECT declaration_json FROM listings WHERE id=?').get(id);
+        if(!row?.declaration_json)throw fail(409,'Déclaration de l’hôte manquante.');
+        const d=JSON.parse(row.declaration_json);
+        if(d.category==='Meublé en France'){
+          if(!validNumber(d.registration)||d.residence==='Oui'&&!d.quotas?.[currentYear()])throw fail(409,'Déclaration à actualiser.');
+          if(await db.prepare("SELECT id FROM listings WHERE id<>? AND status='active' AND json_extract(declaration_json,'$.registration')=?").get(id,d.registration))throw fail(409,'Numéro déjà publié.');
+        }
+      }
       await db.prepare('UPDATE listings SET status=? WHERE id=?').run(action,id);
     }else if(action==='cancel'){
       const sub=await db.prepare("SELECT paypal_id FROM subscriptions WHERE id=? AND status='active'").get(id);
       if(!/^sub_[a-zA-Z0-9]+$/.test(sub?.paypal_id))throw fail(409,'Abonnement indisponible.');
-      const result=await stripe('subscriptions/'+sub.paypal_id,{cancel_at_period_end:'true'});
-      if(!result.cancel_at_period_end)throw fail(409,'Résiliation non confirmée.');
-      await db.prepare("INSERT OR IGNORE INTO mail_outbox(user_id,kind,ref) SELECT user_id,'ending',paypal_id FROM subscriptions WHERE id=?").run(id);
-      return ok({message:'Stripe confirme la résiliation en fin de période.'});
+      return ok(await scheduleEnd((await db.prepare('SELECT user_id FROM subscriptions WHERE id=?').get(id)).user_id,sub.paypal_id));
+
     }else throw fail(400,'Action inconnue.');
     return ok({message:'Modification enregistrée.'});
   }
@@ -544,7 +605,7 @@ async function adminRoute(req,res,path){
   const sql={
     contact:'SELECT created_at réception,email,message FROM enquiries ORDER BY created_at DESC',
     users:`SELECT u.id,u.name nom,u.email,CASE WHEN u.paypal_merchant_id IS NOT NULL OR EXISTS(SELECT 1 FROM listings WHERE owner_id=u.id) OR EXISTS(SELECT 1 FROM subscriptions WHERE user_id=u.id) THEN 'Hôte' ELSE 'Voyageur' END profil, CASE WHEN s.user_id IS NULL THEN 'active' ELSE 'suspended' END status,u.created_at inscription FROM users u LEFT JOIN suspended s ON s.user_id=u.id ORDER BY u.created_at DESC`,
-    listings:`SELECT l.id,l.title logement,l.place lieu,u.email propriétaire,l.price_cents tarif,l.status,l.description,json_extract(l.declaration_json,'$.hostType') loueur,json_extract(l.declaration_json,'$.professional') entreprise,json_extract(l.declaration_json,'$.category') catégorie,json_extract(l.declaration_json,'$.registration') numéro,json_extract(l.declaration_json,'$.residence') principale,json_extract(l.declaration_json,'$.capacity') capacité,json_extract(l.declaration_json,'$.declaredAt') déclaration,json_array_length(l.images_json) photos FROM listings l JOIN users u ON u.id=l.owner_id ORDER BY (l.status='pending') DESC,l.created_at DESC`,
+    listings:`SELECT l.id,l.title logement,l.place lieu,u.email propriétaire,l.price_cents tarif,l.status,l.description,json_extract(l.declaration_json,'$.hostType') loueur,json_extract(l.declaration_json,'$.professional') entreprise,json_extract(l.declaration_json,'$.category') catégorie,json_extract(l.declaration_json,'$.registration') numéro,json_extract(l.declaration_json,'$.residence') principale,json_extract(l.declaration_json,'$.quotas') plafonds,json_extract(l.declaration_json,'$.capacity') capacité,json_extract(l.declaration_json,'$.declaredAt') déclaration,json_array_length(l.images_json) photos FROM listings l JOIN users u ON u.id=l.owner_id ORDER BY (l.status='pending') DESC,l.created_at DESC`,
     bookings:`SELECT b.id,l.title logement,g.email voyageur,h.email propriétaire,b.starts_on arrivée,b.ends_on départ,b.guests personnes,b.total_cents montant,b.status FROM bookings b JOIN listings l ON b.listing_id=l.id JOIN users g ON g.id=b.guest_id JOIN users h ON h.id=b.owner_id ORDER BY b.created_at DESC`,
     stripe:`SELECT s.id,u.email,s.paypal_id référence,s.status,s.updated_at actualisation FROM subscriptions s JOIN users u ON u.id=s.user_id WHERE s.paypal_id LIKE 'sub_%' ORDER BY s.updated_at DESC`,
     paypal:`SELECT b.id,l.title logement,h.email propriétaire,b.paypal_order_id commande,b.capture_id capture,b.total_cents montant,b.refund_cents remboursé,b.refund_id remboursement,b.status FROM bookings b JOIN listings l ON b.listing_id=l.id JOIN users h ON h.id=b.owner_id WHERE b.paypal_order_id IS NOT NULL ORDER BY b.created_at DESC`
@@ -619,7 +680,7 @@ function table(rows,actions=false){
  if(!actions)continue;
  const td=el('td',row),act=(a,label,q)=>button(td,label,()=>save({action:a,id:r.id},q+' — '+(r.logement||r.email)+' ?'));
  if(tab==='users')r.status==='active'?act('suspend','Suspendre','Bloquer les connexions et masquer les annonces sans interrompre la facturation'):act('resume','Réactiver','Rétablir l’accès');
- if(tab==='listings'){if(r.status!=='active')act('active',r.status==='removed'?'Restaurer':'Valider','Autoriser la publication');if(r.status==='active')act('hidden','Masquer','Masquer cette annonce');if(r.status!=='removed')act('removed','Retirer','Retirer cette annonce en conservant les réservations')}
+ if(tab==='listings'){if(r.status!=='active')act('active',r.status==='removed'?'Restaurer':'Valider','Je confirme avoir contrôlé les justificatifs, la commune, le numéro et les plafonds applicables. Publier');if(r.status==='active')act('hidden','Masquer','Masquer cette annonce');if(r.status!=='removed')act('removed','Retirer','Retirer cette annonce en conservant les réservations')}
  if(tab==='stripe'){if(/^sub_[a-zA-Z0-9]+$/.test(r.référence)){const a=el('a',td,'Ouvrir Stripe');a.href='https://dashboard.stripe.com/subscriptions/'+r.référence;a.target='_blank';a.rel='noopener noreferrer'}if(r.status==='active')act('cancel','Résilier','Demander à Stripe de résilier '+r.référence+' en fin de période payée')}
  }
 }
@@ -680,7 +741,7 @@ async function route(req, res) {
   if(path==='/robots.txt'||path==='/sitemap.xml'){
     const robots=path==='/robots.txt';
     res.writeHead(200,{'Content-Type':robots?'text/plain; charset=utf-8':'application/xml; charset=utf-8'});
-    return res.end(robots?'User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: '+origin+'/sitemap.xml\n':'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+['/',...Object.keys(guides)].map(p=>'<url><loc>'+origin+p+'</loc></url>').join('')+'</urlset>');
+    return res.end(robots?'User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: '+origin+'/sitemap.xml\n':'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+['/',...Object.keys(guides)].map(p=>'<url><loc>'+origin+p+'</loc><lastmod>2026-12-27</lastmod></url>').join('')+'</urlset>');
   }
   if(path==='/index.html'){res.writeHead(301,{Location:'/'});return res.end()}
   if(path==='/' && ['GET','HEAD'].includes(req.method)){
@@ -701,8 +762,8 @@ async function route(req, res) {
 
  if(req.method==='POST' && path==='/api/stripe/webhook')return stripeHook(req,res);
   if (req.method === 'GET' && path === '/api/health') {
-    return json(res, 200, { ok: true, paymentsConfigured: Boolean(PAYPAL_CLIENT_ID && PAYPAL_CLIENT_SECRET), mode: PAYPAL_MODE,
-      marketplaceApproved: process.env.PAYPAL_MARKETPLACE_APPROVED === 'true', subscriptionPlanConfigured: stripeReady(), monthlyPlanVerified });
+    return json(res, 200, { ok: true, paymentsConfigured: false, mode: PAYPAL_MODE,
+      stayPayment:'direct-at-arrival',marketplaceApproved:false,subscriptionPlanConfigured:stripeReady(),monthlyPlanVerified });
   }
   if (req.method === 'GET' && path === '/api/me') {
     const s = await currentSession(req);
@@ -746,9 +807,26 @@ async function route(req, res) {
       ORDER BY l.created_at DESC`).all());
     return json(res, 200, { listings: await Promise.all(rows.map(listingRow)) });
   }
+  async function expireRequests(){
+    await db.prepare("UPDATE bookings SET status='expired' WHERE status='pending' AND paypal_order_id IS NULL AND (created_at<? OR starts_on<?)").run(new Date(Date.now()-48*3600000).toISOString(),nowIso().slice(0,10));
+  }
+  if(req.method==='POST'&&path==='/api/bookings/confirm'){
+    const session=await requireSession(req),data=await body(req);
+    await expireRequests();
+    if(data.agreed!==true)throw fail(400,'Confirmez votre accord écrit avec le voyageur.');
+    const candidate=await db.prepare("SELECT l.*,b.starts_on,b.ends_on FROM bookings b JOIN listings l ON b.listing_id=l.id WHERE b.id=? AND b.owner_id=? AND b.status='pending'").get(String(data.id),session.id);
+    if(!candidate)throw fail(409,'Demande indisponible ou expirée.');
+    const limits=checkNights(candidate,candidate.starts_on,candidate.ends_on,String(data.id));
+    const result=await db.prepare(`UPDATE bookings SET status='confirmed' WHERE id=? AND owner_id=? AND status='pending' AND paypal_order_id IS NULL
+      AND listing_id IN (SELECT id FROM listings WHERE status='active' AND owner_id NOT IN (SELECT user_id FROM suspended))
+      AND owner_id IN (SELECT user_id FROM subscriptions WHERE status='active')${limits.sql}`).run(String(data.id),session.id,...limits.args);
+    if(!result.changes)throw fail(409,'Demande indisponible ou expirée.');
+    return json(res,200,{ok:true});
+  }
   if (req.method === 'GET' && path === '/api/dashboard') {
+    await expireRequests();
     const s = await requireSession(req);
-    const listings = await Promise.all((await db.prepare('SELECT * FROM listings WHERE owner_id=? ORDER BY created_at DESC').all(s.id)).map(listingRow));
+    const listings = await Promise.all((await db.prepare('SELECT * FROM listings WHERE owner_id=? ORDER BY created_at DESC').all(s.id)).map(async row=>({...await listingRow(row),annual:JSON.parse(row.declaration_json||'{}').residence==='Oui'})));
     const bookings = (await db.prepare(`SELECT b.*, l.title listing_title, l.place, g.name guest_name, g.email guest_email,
       o.name owner_name FROM bookings b JOIN listings l ON l.id=b.listing_id JOIN users g ON g.id=b.guest_id
       JOIN users o ON o.id=b.owner_id WHERE b.guest_id=? OR b.owner_id=? ORDER BY b.created_at DESC`).all(s.id,s.id));
@@ -760,7 +838,7 @@ async function route(req, res) {
     const s = await requireSession(req); const data = await body(req);
     if (await subscriptionStatus(s.id) !== 'active') throw fail(402, 'Un abonnement propriétaire actif est nécessaire pour publier un logement.', 'SUBSCRIPTION_REQUIRED');
     const declaration=listingDeclaration(data);
-    const seller=(await db.prepare('SELECT paypal_merchant_id FROM users WHERE id=?').get(s.id));
+
     
     const title = String(data.title || '').trim().slice(0, 100); const place = String(data.place || '').trim().slice(0, 120);
     const type = String(data.type || ''); const description = String(data.description || '').trim().slice(0, 5000);
@@ -768,9 +846,11 @@ async function route(req, res) {
     if (title.length < 3 || place.length < 2 || !allowedTypes.has(type) || !Number.isFinite(price) || price < 1 || price > 10000 || description.length < 20) throw fail(400, 'Vérifiez le titre, le lieu, le type, le prix et la description.');
     if (images.some(x => typeof x !== 'string' || x.length > 3_000_000 || (!x.startsWith('data:image/') && !/^https:\/\//.test(x)))) throw fail(400, 'Une photo a un format ou une taille non valide.');
     const id = randomBytes(12).toString('hex');
+    const declared=JSON.parse(declaration);
+    if(declared.category==='Meublé en France'&&await db.prepare("SELECT id FROM listings WHERE json_extract(declaration_json,'$.registration')=? AND status!='removed'").get(declared.registration))throw fail(409,'Ce numéro est déjà associé à une annonce. Contactez l’équipe pour une correction.');
     (await db.prepare(`INSERT INTO listings(id,owner_id,title,place,type,price_cents,description,image,images_json,created_at,status,declaration_json)
       VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?)`).run(id,s.id,title,place,type,Math.round(price*100),description,images[0]||'',JSON.stringify(images),nowIso(),declaration));
-    (await db.prepare('UPDATE listings SET paypal_merchant_id=? WHERE id=?').run(seller?.paypal_merchant_id||null,id));
+
     return json(res, 201, { listing: await listingRow((await db.prepare('SELECT * FROM listings WHERE id=?').get(id))) });
   }
   if (req.method === 'POST' && path === '/api/subscriptions') {
@@ -778,100 +858,54 @@ async function route(req, res) {
     if (await subscriptionStatus(s.id) === 'active') return json(res,200,{active:true});
     return subscribe(s,res);
   }
+  if(req.method==='POST'&&path==='/api/listings/annual'){
+    const session=await requireSession(req),data=await body(req);
+    const row=await db.prepare("SELECT * FROM listings WHERE id=? AND owner_id=? AND status!='removed'").get(String(data.id),session.id);
+    const d=JSON.parse(row?.declaration_json||'{}');
+    if(d.residence!=='Oui'||!validNumber(d.registration)||data.attestation!==true)throw fail(400,'Vérifiez la déclaration.');
+    const quotas=annualDeclaration(data);
+    const review=Object.entries(quotas).some(([y,q])=>!d.quotas?.[y]||q.cap!==d.quotas[y].cap||q.outside<d.quotas[y].outside);
+    const result=await db.prepare("UPDATE listings SET declaration_json=?,status=CASE WHEN ?=1 AND status='active' THEN 'pending' ELSE status END WHERE id=? AND declaration_json=?").run(JSON.stringify({...d,quotas,updatedAt:nowIso()}),Number(review),row.id,row.declaration_json);
+    if(!result.changes)throw fail(409,'Veuillez actualiser la page.');
+    return json(res,200,{message:review?'Déclaration transmise pour validation.':'Nuitées actualisées.'});
+  }
   if(req.method==='POST'&&path==='/api/subscriptions/cancel'){
     const s=await requireSession(req);const sub=(await db.prepare("SELECT * FROM subscriptions WHERE user_id=? AND status IN ('active','pending','past_due') ORDER BY (status='active') DESC, updated_at DESC LIMIT 1").get(s.id));
     if(sub?.paypal_id?.startsWith('sub_')){
-      await stripe('subscriptions/'+sub.paypal_id,{cancel_at_period_end:'true'});
-      await db.prepare("INSERT OR IGNORE INTO mail_outbox(user_id,kind,ref) VALUES(?,'ending',?)").run(s.id,sub.paypal_id);
-      return json(res,200,{message:'Résiliation enregistrée pour la fin de la période payée.'});
+      return json(res,200,await scheduleEnd(s.id,sub.paypal_id));
+
+
     }
     if(!sub?.paypal_id)throw fail(404,'Aucun abonnement PayPal actif à résilier.');
     await paypalApi(`/v1/billing/subscriptions/${encodeURIComponent(sub.paypal_id)}/cancel`,'POST',{reason:'Résiliation demandée depuis Échappée belle.'},`eb-cancel-sub-${sub.paypal_id}`);
     return json(res,200,{ok:true,message:'La demande de résiliation a été envoyée à PayPal.'});
   }
-  if (req.method === 'POST' && path === '/api/paypal/onboarding') {
-    const s=await requireSession(req);
-    if(process.env.PAYPAL_MARKETPLACE_APPROVED!=='true'||!process.env.PAYPAL_BN_CODE||!process.env.PAYPAL_PLATFORM_MERCHANT_ID)throw fail(503,'La plateforme doit d’abord être approuvée par PayPal pour connecter les comptes vendeurs.');
-    if((await body(req)).consent!==true)throw fail(400,'Veuillez confirmer le partage des données nécessaires avec PayPal.');
-    const tracking=randomBytes(24).toString('hex');
-    const referral=await paypalApi('/v2/customer/partner-referrals','POST',{
-      tracking_id:tracking,
-      partner_config_override:{return_url:`${BASE_URL}/api/paypal/seller-return?tracking=${tracking}`},
-      operations:[{operation:'API_INTEGRATION',api_integration_preference:{rest_api_integration:{integration_method:'PAYPAL',integration_type:'THIRD_PARTY',third_party_details:{features:['PAYMENT','REFUND',...(bookingFee>0?['PARTNER_FEE']:[])]}}}}],
-      products:['EXPRESS_CHECKOUT'],legal_consents:[{type:'SHARE_DATA_CONSENT',granted:true}]
-    },`eb-onboard-${tracking}`,process.env.PAYPAL_PLATFORM_MERCHANT_ID);
-    const actionUrl=referral.links?.find(x=>x.rel==='action_url')?.href;
-    if(!actionUrl)throw fail(502,'PayPal n’a pas retourné le lien de connexion vendeur.');
-    (await db.prepare('INSERT INTO seller_onboarding(tracking_id,user_id,created_at,expires_at) VALUES(?,?,?,?)').run(tracking,s.id,nowIso(),Date.now()+1000*60*60*24*7));
-    return json(res,201,{actionUrl});
-  }
-  if(req.method==='GET'&&path==='/api/paypal/seller-return'){
-    const tracking=url.searchParams.get('tracking')||url.searchParams.get('merchantId');
-    const sellerId=url.searchParams.get('merchantIdInPayPal');
-    const record=tracking&&(await db.prepare('SELECT * FROM seller_onboarding WHERE tracking_id=? AND expires_at>?').get(tracking,Date.now()));
-    if(!record||record.user_id!==(await requireSession(req)).id||!sellerId||url.searchParams.get('permissionsGranted')!=='true'||url.searchParams.get('isEmailConfirmed')!=='true')throw fail(400,'PayPal n’a pas confirmé la connexion complète du compte vendeur.');
-    if(process.env.PAYPAL_MARKETPLACE_APPROVED!=='true'||!process.env.PAYPAL_PLATFORM_MERCHANT_ID)throw fail(503,'La vérification du vendeur attend la validation de la plateforme PayPal.');
-    const details=await paypalApi(`/v1/customer/partners/${encodeURIComponent(process.env.PAYPAL_PLATFORM_MERCHANT_ID)}/merchant-integrations/${encodeURIComponent(sellerId)}`,'GET',undefined,undefined,sellerId);
-    const scopes=(details.oauth_integrations||[]).flatMap(x=>x.oauth_third_party||[]).flatMap(x=>x.scopes||[]);
-    if(details.tracking_id!==tracking||details.merchant_id!==sellerId||details.payments_receivable!==true||details.primary_email_confirmed!==true||!scopes.some(x=>x.endsWith('/payments/realtimepayment'))||!scopes.some(x=>x.endsWith('/payments/refund')))throw fail(403,'PayPal n’a pas encore activé les paiements et autorisations nécessaires pour ce vendeur.');
-    (await db.prepare('UPDATE users SET paypal_merchant_id=? WHERE id=?').run(sellerId,record.user_id));
-    await db.prepare('UPDATE listings SET paypal_merchant_id=? WHERE owner_id=? AND paypal_merchant_id IS NULL').run(sellerId,record.user_id);
-    (await db.prepare('DELETE FROM seller_onboarding WHERE tracking_id=?').run(tracking));
-    res.writeHead(303,{Location:'/?seller=connected','Cache-Control':'no-store'});return res.end();
-  }
+
   if (req.method === 'POST' && path === '/api/bookings') {
     const s = await requireSession(req); const data = await body(req);
     const listing = (await db.prepare(`SELECT l.* FROM listings l WHERE l.id=? AND l.status='active' AND l.declaration_json IS NOT NULL AND l.owner_id NOT IN (SELECT user_id FROM suspended) AND
       (SELECT status FROM subscriptions WHERE user_id=l.owner_id ORDER BY (status='active') DESC, updated_at DESC LIMIT 1)='active'`).get(String(data.listingId || '')));
     if (!listing) throw fail(404, 'Ce logement n’est plus disponible.');
     if (listing.owner_id === s.id) throw fail(400, 'Vous ne pouvez pas réserver votre propre logement.');
-    if (!listing.paypal_merchant_id) throw fail(503, 'Le propriétaire doit connecter son compte vendeur PayPal avant de recevoir une réservation.', 'SELLER_NOT_ONBOARDED');
-    if (process.env.PAYPAL_MARKETPLACE_APPROVED !== 'true' || !process.env.PAYPAL_BN_CODE || !process.env.PAYPAL_PLATFORM_MERCHANT_ID || !process.env.PAYPAL_WEBHOOK_ID) throw fail(503, 'Les paiements avec versement automatique attendent l’approbation PayPal de la plateforme et la configuration des notifications.', 'MARKETPLACE_NOT_READY');
+    if(data.direct!==true)throw fail(400,'Actualisez la page pour demander un séjour avec règlement à l’arrivée.');
+
     const start = String(data.start || ''); const end = String(data.end || '');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || end <= start || start < new Date().toISOString().slice(0,10) || ![start,end].every(d=>Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d)) throw fail(400, 'Choisissez des dates valides.');
-    (await db.prepare("UPDATE bookings SET status='expired' WHERE status='pending' AND created_at<?").run(new Date(Date.now()-30*60*1000).toISOString()));
+    await expireRequests();
     const overlap = (await db.prepare(`SELECT id FROM bookings WHERE listing_id=? AND status IN ('pending','confirmed') AND starts_on<? AND ends_on>?`).get(listing.id,end,start));
     if (overlap) throw fail(409, 'Ces dates ne sont plus disponibles.');
     const nights = Math.round((Date.parse(`${end}T00:00:00Z`)-Date.parse(`${start}T00:00:00Z`))/86400000);
     const guests = Number(data.guests); if(!Number.isInteger(guests)||guests<1||guests>JSON.parse(listing.declaration_json).capacity)throw fail(400,"Nombre de voyageurs invalide."); const total = nights*listing.price_cents;
     if (nights < 1 || nights > 90) throw fail(400,'La durée du séjour doit être comprise entre 1 et 90 nuits.');
     const id = randomBytes(12).toString('hex');
-    const percent = bookingFee;
-    if (!Number.isFinite(percent) || percent < 0 || percent > 30) throw fail(503,'La commission doit être définie entre 0 et 30 %.');
-    const fee = Math.round(total*percent/100);
+
+    const quota=checkNights(listing,start,end);
     const inserted=(await db.prepare(`INSERT INTO bookings(id,listing_id,guest_id,owner_id,starts_on,ends_on,guests,total_cents,status,platform_fee_cents,created_at)
-      SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM bookings WHERE listing_id=? AND status IN ('pending','confirmed') AND starts_on<? AND ends_on>?)`).run(id,listing.id,s.id,listing.owner_id,start,end,guests,total,'pending',fee,nowIso(),listing.id,end,start));
-    if(!inserted.changes)throw fail(409,'Ces dates ne sont plus disponibles.');
-    let order;
-    try { order=await paypalApi('/v2/checkout/orders','POST',{
-      intent:'CAPTURE', purchase_units:[{ reference_id:id, custom_id:id,
-        payee:{merchant_id:listing.paypal_merchant_id},
-        amount:{currency_code:'EUR',value:money(total)},
-        payment_instruction:{disbursement_mode:'INSTANT',...(fee?{platform_fees:[{amount:{currency_code:'EUR',value:money(fee)}}]}:{})},
-        description:`Séjour ${listing.title} · ${nights} nuit(s)` }],
-      application_context:{brand_name:'Échappée belle',user_action:'PAY_NOW',return_url:`${BASE_URL}/paypal/booking-return`,cancel_url:`${BASE_URL}/paypal/booking-cancel?bookingId=${id}`}
-    },`eb-booking-${id}`,listing.paypal_merchant_id); }
-    catch(error){(await db.prepare("UPDATE bookings SET status='cancelled',cancelled_at=? WHERE id=? AND status='pending'").run(nowIso(),id));throw error;}
-    const approve = order.links?.find(x=>x.rel==='approve')?.href;
-    if (!approve){(await db.prepare("UPDATE bookings SET status='cancelled',cancelled_at=? WHERE id=?").run(nowIso(),id));throw fail(502,'PayPal n’a pas retourné de lien de paiement.');}
-    (await db.prepare('UPDATE bookings SET paypal_order_id=? WHERE id=?').run(order.id,id));
-    return json(res,201,{bookingId:id,approvalUrl:approve,total:total/100});
+      SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM bookings WHERE listing_id=? AND status IN ('pending','confirmed') AND starts_on<? AND ends_on>?)${quota.sql}`).run(id,listing.id,s.id,listing.owner_id,start,end,guests,total,'pending',0,nowIso(),listing.id,end,start,...quota.args));
+    if(!inserted.changes)throw fail(409,'Dates indisponibles ou plafond annuel de location atteint.');
+    return json(res,201,{bookingId:id,total:total/100,message:'Demande envoyée. Convenez des conditions par écrit avec votre hôte. Aucun débit.'});
   }
-  if(req.method==='GET' && path==='/paypal/booking-cancel'){
-    const s=await requireSession(req);
-    await db.prepare("UPDATE bookings SET status='cancelled',cancelled_at=? WHERE id=? AND guest_id=? AND status='pending' AND capture_id IS NULL").run(nowIso(),url.searchParams.get('bookingId')||'',s.id);
-    res.writeHead(303,{Location:'/?booking=cancelled','Cache-Control':'no-store'});return res.end();
-  }
-  if (req.method === 'GET' && path === '/paypal/booking-return') {
-    const s = await requireSession(req); const orderId=url.searchParams.get('token');
-    const booking=(await db.prepare("SELECT b.*,l.paypal_merchant_id FROM bookings b JOIN listings l ON l.id=b.listing_id WHERE b.paypal_order_id=? AND b.guest_id=? AND b.status='pending'").get(orderId,s.id));
-    if(!booking)throw fail(404,'Réservation ou paiement introuvable.');
-    const capture=await paypalApi(`/v2/checkout/orders/${encodeURIComponent(orderId)}/capture`,'POST',{},`eb-capture-${booking.id}`,booking.paypal_merchant_id);
-    const cap=capture.purchase_units?.[0]?.payments?.captures?.[0];
-    if(capture.status!=='COMPLETED'||cap?.status!=='COMPLETED'||!cap?.id||cap.amount?.currency_code!=='EUR'||Number(cap.amount.value)!==booking.total_cents/100)throw fail(502,'PayPal n’a pas confirmé le montant attendu. La réservation reste en attente.');
-    (await db.prepare("UPDATE bookings SET status='confirmed',capture_id=? WHERE id=? AND status='pending'").run(cap.id,booking.id));
-    res.writeHead(303,{Location:'/?booking=confirmed', 'Cache-Control':'no-store'});return res.end();
-  }
+
   const cancel = path.match(/^\/api\/bookings\/([a-f0-9]+)\/cancel$/);
   if (req.method === 'POST' && cancel) {
     const s=await requireSession(req);const data=await body(req);
@@ -880,6 +914,12 @@ async function route(req, res) {
     const byGuest=s.id===b.guest_id;const byOwner=s.id===b.owner_id;
     if(!byGuest&&!byOwner)throw fail(403,'Cette réservation ne vous appartient pas.');
     if(!['pending','confirmed'].includes(b.status))throw fail(409,'Cette réservation ne peut plus être annulée.');
+    if(!b.paypal_order_id&&!b.capture_id){
+      if(b.status==='confirmed'&&b.starts_on<=nowIso().slice(0,10))throw fail(409,'Séjour commencé. Contactez directement votre interlocuteur.');
+      const change=await db.prepare("UPDATE bookings SET status='cancelled',cancelled_at=? WHERE id=? AND status=?").run(nowIso(),b.id,b.status);
+      if(!change.changes)throw fail(409,'Statut modifié. Actualisez la page.');
+      return json(res,200,{ok:true,message:'Annulation enregistrée. Aucun paiement sur le site.'});
+    }
     const days=(Date.parse(`${b.starts_on}T12:00:00Z`)-Date.now())/86400000;
     const rate=byOwner?1:(days>=7?1:days>=2?0.5:0);
     const refund=b.capture_id?Math.round(b.total_cents*rate):0;
@@ -905,7 +945,7 @@ async function route(req, res) {
     if(!listing)throw fail(404,'Logement introuvable.');
     const ownerSide=s.id===listing.owner_id;const guestId=ownerSide?String(data.guestId||''):s.id;
     if(guestId===listing.owner_id)throw fail(400,'Une conversation doit réunir un voyageur et son hôte.');
-    const authorized=ownerSide?Boolean((await db.prepare('SELECT id FROM messages WHERE listing_id=? AND guest_id=? AND owner_id=?').get(listing.id,guestId,listing.owner_id))):true;
+    const authorized=ownerSide?Boolean((await db.prepare('SELECT id FROM messages WHERE listing_id=? AND guest_id=? AND owner_id=? UNION ALL SELECT id FROM bookings WHERE listing_id=? AND guest_id=? AND owner_id=?').get(listing.id,guestId,listing.owner_id,listing.id,guestId,listing.owner_id))):true;
     if(!authorized)throw fail(403,'Vous devez avoir contacté cet hôte au sujet de ce logement.');
     const text=String(data.text||'').trim();if(!text||text.length>3000)throw fail(400,'Le message doit contenir entre 1 et 3000 caractères.');
     const id=randomBytes(12).toString('hex');(await db.prepare('INSERT INTO messages(id,listing_id,guest_id,owner_id,sender_id,body,created_at) VALUES(?,?,?,?,?,?,?)').run(id,listing.id,guestId,listing.owner_id,s.id,text,nowIso()));
