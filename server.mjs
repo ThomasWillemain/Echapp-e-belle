@@ -864,6 +864,7 @@ async function route(req, res) {
     if(copy?.intro)html=html.replace(/<\/h1><p>.*?<\/p>/,()=>'</h1><p>'+escapeCopy(copy.intro)+'</p>');
     if(copy?.host)html=html.replace(/(<section class="host-banner".*?<p>).*?<\/p>/,(_,start)=>start+escapeCopy(copy.host)+'</p>');
     const google=process.env.GOOGLE_SITE_VERIFICATION;
+    html=html.replace('</head>','<meta name="msvalidate.01" content="A61A075764591472D9AD210E96FFFB20" /></head>');
     if(google&&/^[\w-]+$/.test(google))html=html.replace('</head>','<meta name="google-site-verification" content="'+google+'"></head>');
     if(!remote)html=html.replace('<body>','<body><aside style="background:#143f40;color:white;text-align:center;padding:9px;font:14px system-ui">Démo gratuite · Données temporaires · Paiements désactivés · Utilisez des données fictives</aside>');
     else if(!stripeReady())html=html.replace('<body>','<body><aside style="text-align:center;padding:8px">Abonnements en cours de configuration · Paiements indisponibles</aside>');
