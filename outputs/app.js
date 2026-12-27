@@ -30,7 +30,7 @@ function render() {
     (!query || `${s.place} ${s.title} ${s.type}`.toLocaleLowerCase().includes(query)));
   const grid = document.getElementById('stayGrid');
   if (!items.length) {
-    grid.innerHTML = '<div class="empty">Aucun logement à afficher. Essayez une autre recherche ou revenez bientôt.</div>';
+    grid.innerHTML = stays().length?'<div class="empty">Aucun logement ne correspond à ces critères. Essayez une autre recherche.</div>':'<div class="empty">Aucune annonce publiée pour le moment. <a href="/sejours">Préparer mon séjour</a> ou <a href="/devenir-hote">proposer mon logement</a>.</div>';
     grid.style.gridTemplateColumns = '1fr';
     return;
   }

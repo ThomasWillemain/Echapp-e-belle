@@ -329,22 +329,31 @@ async function stripeHook(req,res){
   return done();
 }
 
+const publicListings=`FROM listings l WHERE l.status='active' AND l.declaration_json IS NOT NULL AND l.owner_id NOT IN (SELECT user_id FROM suspended) AND
+      (SELECT status FROM subscriptions WHERE user_id=l.owner_id ORDER BY (status='active') DESC, updated_at DESC LIMIT 1)='active'
+      ORDER BY l.created_at DESC`;
 const guides = {
   '/sejours': {
-    label:'Guide des séjours', title:'Choisir sa location de vacances',
-    intro:'Bord de mer, île, campagne ou montagne ? Comparez les logements selon vos trajets, votre budget et le rythme de vos vacances.',
+    label:'Guide des séjours', title:'Comparer deux locations de vacances',
+    intro:'Calculez le prix total de deux séjours, frais compris, puis vérifiez les couchages, les accès et les conditions de réservation avec le propriétaire.',
     sections:[
+      ['Pourquoi le tarif à la nuit peut tromper','Dans l’exemple ci-dessus, trois nuits à 80 € avec 65 € de frais reviennent à 305 €. À 95 € la nuit et 10 € de frais, le second séjour coûte 295 €. Pour quatre nuits, la première location devient moins chère de 5 €. Comparez à durée égale et pour le même nombre de personnes.'],
+      ['Le message à envoyer au propriétaire','« Bonjour, nous serions quatre, dont deux enfants. Pouvez-vous confirmer le prix total pour nos dates, les dimensions des lits, la présence de draps et le montant de la caution ? Quels frais resteraient à régler à l’arrivée ? » Ajoutez vos contraintes, par exemple un accès sans escalier ou une place pour une voiture haute.'],
       ['Pour partir à pied','En bord de mer, demandez à votre hôte le temps de marche réel jusqu’à la plage. Sur une île, vérifiez aussi les horaires du dernier bateau et la distance entre le débarcadère et le logement.'],
       ['Pour séjourner au vert','En montagne, repérez le départ des sentiers et les accès en hiver. À la campagne, vérifiez la distance des commerces et les possibilités de stationnement si vous arrivez tard.'],
-      ['Pour comparer deux annonces','Sélectionnez le même nombre de voyageurs et les mêmes dates. Pour trois nuits à 80 € la nuit, comptez 240 € avant les éventuels frais indiqués. Vérifiez le total, les couchages et les conditions d’annulation avant de vous engager. La demande est gratuite et valable 48 heures au maximum. Signez un contrat écrit avec le propriétaire puis réglez-le sur place ou via le bouton PayPal de Mes voyages lorsque cette option est disponible. Ne suivez aucun lien de paiement reçu par message.']
+      ['Avant de confirmer','Sélectionnez le même nombre de voyageurs et les mêmes dates. Pour trois nuits à 80 € la nuit, comptez 240 € avant les éventuels frais indiqués. Vérifiez le total, les couchages et les conditions d’annulation avant de vous engager. La demande est gratuite et valable 48 heures au maximum. Signez un contrat écrit avec le propriétaire puis réglez-le sur place ou via le bouton PayPal de Mes voyages lorsque cette option est disponible. Ne suivez aucun lien de paiement reçu par message.']
     ], action:'Explorer les séjours', target:'sejours'
   },
   '/devenir-hote': {
     label:'Guide des hôtes', title:'Publier une location de vacances',
-    intro:'Préparez votre annonce sur Échappée belle, fixez votre tarif à la nuit et organisez votre calendrier de location.',
+    intro:'Propriétaires particuliers et professionnels, préparez votre annonce, vos photos et vos tarifs. Découvrez le fonctionnement de l’abonnement à 10 € par mois.',
     sections:[
+      ['Comment déposer votre annonce','Sur la <a href="/#hotes">page des propriétaires</a>, choisissez « Créer mon annonce » puis connectez-vous. Indiquez la commune, le type d’hébergement, votre statut et le nombre de voyageurs. L’équipe examine la déclaration avant publication. Un abonnement actif est nécessaire pour rendre le logement visible.'],
+      ['Un exemple de description précise','« Appartement de 42 m² au deuxième étage sans ascenseur. Une chambre avec lit de 160 cm et un canapé convertible dans le salon. Plage à 12 minutes à pied par un chemin en pente. Draps fournis, parking public payant à 200 m. » Remplacez chaque détail par les caractéristiques réelles de votre logement.'],
       ['Montrez le logement pièce par pièce','Commencez par une vue d’ensemble en lumière naturelle. Ajoutez une photo de chaque couchage et de la salle de bains. Indiquez si la terrasse ou le jardin est partagé.'],
       ['Précisez les détails pratiques','Un canapé convertible dans le salon et une chambre fermée ne répondent pas aux mêmes besoins. Décrivez la répartition des lits, les escaliers et le trajet depuis le stationnement.'],
+      ['Quel prix indiquer ?','Pour une location à 85 € la nuit, quatre nuits représentent 340 €. Si un forfait ménage de 40 € s’ajoute, précisez-le dès l’annonce et confirmez par écrit le total de 380 € ainsi que toute autre somme due. Distinguez toujours le prix du séjour de la caution restituable.'],
+      ['Après la première demande','Retrouvez les demandes dans Mes logements. Vérifiez vos disponibilités, les nuits déjà louées ailleurs et les conditions de règlement avec le voyageur. Une demande expire au plus tard après 48 heures. Confirmez uniquement après accord écrit. Consultez les <a href="/cgu">conditions de publication et de résiliation</a>.'],
       ['Préparez la mise en ligne','Vérifiez votre prix par nuit et vos disponibilités avant de signer un contrat. L’abonnement hôte coûte 10 € par mois via Stripe. Vous recevez le règlement du séjour à l’arrivée ou via PayPal lorsque votre compte vendeur est autorisé et lié.']
     ], action:'Accéder à la création d’annonce', target:'hotes'
   }
@@ -399,11 +408,28 @@ legalPages['/fonctionnement']={label:'Classement des annonces',title:'Comment so
 const legalLinks=Object.entries(legalPages).map(([p,g])=>`<a href="${p}">${g.label}</a>`).join(' ');
 const contactForm=`<form method="post" action="/contact"><label>Votre e-mail<input required type="email" name="email" maxlength="254"></label><label>Votre demande<textarea required name="message" minlength="8" maxlength="2500" rows="6"></textarea></label><p>Ces deux champs sont nécessaires pour vous répondre. Ne joignez aucun mot de passe ou renseignement bancaire. <a href="/confidentialite">Traitement des données et droits</a></p><button>Envoyer ma demande</button></form>`;
 const guideLinks=Object.entries(guides).map(([path,g])=>`<a href="${path}">${g.label}</a>`).join(' ');
+function guideExtras(g,canonical){
+  if(!g.target)return '';
+  const traveller=g.target==='sejours';
+  const fields=(key,caption,night,extra)=>`<fieldset><legend>${caption}</legend><label>Prix par nuit (€)<input type="number" name="p${key}" required min="0" max="100000" step="0.01" value="${night}"></label><label>Frais du séjour (€)<input type="number" name="f${key}" required min="0" max="100000" step="0.01" value="${extra}"></label><output id="sum${key}"></output></fieldset>`;
+  return traveller?`<section class="tool"><h2>Quelle location revient le moins cher ?</h2><p>Modifiez les deux exemples. Ajoutez le ménage, le linge, les taxes et les autres frais obligatoires au prix des nuits. Laissez de côté la caution remboursable.</p>
+  <form id="cost" onsubmit="return false"><label>Nombre de nuits<input type="number" min="1" max="90" value="3" name="n" required></label>
+  <div class="pair">${fields('A','Location A',80,65)}${fields('B','Location B',95,10)}</div>
+  <strong id="comparison" aria-live="polite"></strong><small>Calcul indicatif sur votre appareil. Ces exemples ne correspondent pas à des annonces.</small></form>
+  <script>const f=document.querySelector('#cost'),result=document.querySelector('#comparison'),euros=c=>(c/100).toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
+  function compare(){const valid=f.checkValidity(),totals=['A','B'].map(k=>{const cents=Math.round(f.elements['p'+k].valueAsNumber*100)*f.elements.n.valueAsNumber+Math.round(f.elements['f'+k].valueAsNumber*100);document.getElementById('sum'+k).textContent=valid?euros(cents):'—';return cents});const delta=totals[0]-totals[1];result.textContent=!valid?'Vérifiez les tarifs et les dates (1 à 90 nuits).':delta===0?'Les deux séjours coûtent le même prix.':'La location '+(delta<0?'A':'B')+' coûte '+euros(Math.abs(delta))+' de moins.'}
+  f.addEventListener('input',compare);compare()</script></section>`:
+  `<section class="tool"><h2>Votre annonce est-elle prête ?</h2><p>Cochez les éléments déjà préparés. Cette liste reste sur votre appareil jusqu’à la fermeture de la page.</p>
+  <div id="ready">${['J’ai vérifié les formalités applicables auprès de ma mairie.','Je connais le nombre de personnes et les couchages disponibles.','Mes photos montrent les espaces réellement accessibles.','J’ai détaillé les frais, le prix à la nuit et les conditions d’annulation.','J’ai préparé le contrat écrit et les informations d’arrivée.'].map(t=>'<label><input type="checkbox"> '+t+'</label>').join('')}</div>
+  <strong id="progress" aria-live="polite">0 sur 5 éléments préparés</strong>
+  <script>const list=document.querySelector('#ready');list.addEventListener('change',()=>{document.querySelector('#progress').textContent=list.querySelectorAll(':checked').length+' sur 5 éléments préparés'})</script></section>`;
+}
 function guidePage(g,canonical){
   return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${g.title} | Échappée belle</title><link rel="canonical" href="${canonical}"><meta name="description" content="${g.intro}">
-<style>body{max-width:740px;margin:auto;padding:5vw 6vw;background:#f4f8f6;color:#163c46;font:17px/1.65 system-ui}a{color:#126861;font-weight:650}nav{display:flex;flex-wrap:wrap;gap:1em;font-size:14px;border-bottom:1px solid #cddfda;padding-bottom:20px}nav a:first-child{margin-right:auto;font-size:19px;text-decoration:none}h1{font-size:clamp(36px,6vw,62px);letter-spacing:-.055em;line-height:1.06;margin-bottom:16px}main>p{font-size:20px;color:#37625e}h2{font-size:22px;line-height:1.25;margin:32px 0 0}section p{margin-top:8px}input,textarea{width:100%;display:block;font:inherit;box-sizing:border-box;padding:12px;border:1px solid #9dbab4;border-radius:10px;margin:6px 0 20px}button{background:#167b76;color:white;border:0;border-radius:20px;padding:12px 24px;font:inherit;cursor:pointer}footer{margin-top:42px;border-top:1px solid #cddfda;padding:24px 0;display:flex;flex-wrap:wrap;gap:16px}main>a{display:inline-block;margin:16px 0;padding:13px 22px;color:white;background:#167b76;border-radius:28px;text-decoration:none}</style></head>
-<body><nav><a href="/">↗ Échappée belle</a>${guideLinks}</nav><main><h1>${g.title}</h1><p>${g.intro}</p>
+${g.target?`<meta name="robots" content="index,follow,max-image-preview:large"><meta property="og:title" content="${g.title}"><meta property="og:url" content="${canonical}"><meta property="og:description" content="${g.intro}"><script type="application/ld+json">${JSON.stringify({'@context':'https://schema.org','@type':'BreadcrumbList',itemListElement:[{'@type':'ListItem',position:1,name:'Échappée belle',item:'https://echappee-belle.onrender.com/'},{'@type':'ListItem',position:2,name:g.title,item:canonical}]})}</script>`:''}
+<style>.tool{background:#e2f1e9;padding:clamp(16px,4vw,32px);border-radius:20px;margin-top:30px}.tool h2{margin:0}.tool label,.tool small{display:block;font-size:15px}.tool small{margin-top:8px}.tool input{max-width:15em}.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr));gap:14px}.pair fieldset{min-width:0;background:white;border:0;border-radius:14px;padding:18px;margin:0}.pair legend{background:#126861;color:white;border-radius:20px;padding:4px 14px}.pair output{font-size:24px;font-weight:750}.tool strong{display:block;margin-top:18px}#ready label{display:flex;align-items:flex-start;gap:12px;padding:10px 0;border-bottom:1px solid #bfdad0;cursor:pointer}#ready input{flex:none;width:18px;height:18px;margin:4px 0;accent-color:#126861}body{max-width:740px;margin:auto;padding:5vw 6vw;background:#f4f8f6;color:#163c46;font:17px/1.65 system-ui}a{color:#126861;font-weight:650}nav{display:flex;flex-wrap:wrap;gap:1em;font-size:14px;border-bottom:1px solid #cddfda;padding-bottom:20px}nav a:first-child{margin-right:auto;font-size:19px;text-decoration:none}h1{font-size:clamp(36px,6vw,62px);letter-spacing:-.055em;line-height:1.06;margin-bottom:16px}main>p{font-size:20px;color:#37625e}h2{font-size:22px;line-height:1.25;margin:32px 0 0}section p{margin-top:8px}input,textarea{width:100%;display:block;font:inherit;box-sizing:border-box;padding:12px;border:1px solid #9dbab4;border-radius:10px;margin:6px 0 20px}button{background:#167b76;color:white;border:0;border-radius:20px;padding:12px 24px;font:inherit;cursor:pointer}footer{margin-top:42px;border-top:1px solid #cddfda;padding:24px 0;display:flex;flex-wrap:wrap;gap:16px}main>a{display:inline-block;margin:16px 0;padding:13px 22px;color:white;background:#167b76;border-radius:28px;text-decoration:none}</style></head>
+<body><nav><a href="/">↗ Échappée belle</a>${guideLinks}</nav><main><h1>${g.title}</h1><p>${g.intro}</p>${guideExtras(g,canonical)}
 ${g.sections.map(([title,body])=>`<section><h2>${title}</h2><p>${body}</p></section>`).join('')}
 ${g===legalPages['/retractation']?withdrawalForm:g===legalPages['/contact']?contactForm:g.target?`<a href="/#${g.target}">${g.action} ↗</a>`:'<a href="/contact">Contacter l’équipe ↗</a>'}</main><footer>${legalLinks}</footer></body></html>`;
 }
@@ -757,6 +783,7 @@ async function route(req, res) {
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",'X-Robots-Tag':'noindex, follow'});
     return res.end(guidePage(page,origin+path));
   }
+  if(path.endsWith('/')&&Object.hasOwn(guides,path.slice(0,-1))){res.writeHead(301,{Location:path.slice(0,-1)});return res.end()}
   if(Object.hasOwn(guides,path) && ['GET','HEAD'].includes(req.method)){
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
     return res.end(guidePage(guides[path],origin+path));
@@ -770,7 +797,9 @@ async function route(req, res) {
   if(path==='/' && ['GET','HEAD'].includes(req.method)){
     let html=await readFile(resolve(PUBLIC_DIR,'index.html'),'utf8');
     html=html.replace('<div class="footer-links">','<div class="footer-links" style="flex-wrap:wrap">'+guideLinks);
-    const copy=await db.prepare('SELECT * FROM homepage WHERE id=1').get();
+    const [copy,latest]=await Promise.all([db.prepare('SELECT * FROM homepage WHERE id=1').get(),db.prepare(`SELECT l.title,l.place,l.price_cents ${publicListings} LIMIT 12`).all()]);
+    const preview=latest.length?latest.map(row=>`<article class="stay" style="padding:18px"><h3>${escapeCopy(row.title)}</h3><p>${escapeCopy(row.place)} · ${money(row.price_cents)} € / nuit</p></article>`).join(''):'<div class="empty">Aucune annonce publiée pour le moment. <a href="/sejours">Préparer mon séjour</a> ou <a href="/devenir-hote">proposer mon logement</a>.</div>';
+    html=html.replace('id="stayGrid"></div>',()=> 'id="stayGrid">'+preview+'</div>');
     if(copy?.title)html=html.replace(/<h1 class="serif">.*?<\/h1>/,()=>'<h1 class="serif">'+escapeCopy(copy.title)+'</h1>');
     if(copy?.intro)html=html.replace(/<\/h1><p>.*?<\/p>/,()=>'</h1><p>'+escapeCopy(copy.intro)+'</p>');
     if(copy?.host)html=html.replace(/(<section class="host-banner".*?<p>).*?<\/p>/,(_,start)=>start+escapeCopy(copy.host)+'</p>');
@@ -847,9 +876,7 @@ async function route(req, res) {
     return json(res, 200, { ok: true }, { 'Set-Cookie': cookie('', 0) });
   }
   if (req.method === 'GET' && path === '/api/listings') {
-    const rows = (await db.prepare(`SELECT l.* FROM listings l WHERE l.status='active' AND l.declaration_json IS NOT NULL AND l.owner_id NOT IN (SELECT user_id FROM suspended) AND
-      (SELECT status FROM subscriptions WHERE user_id=l.owner_id ORDER BY (status='active') DESC, updated_at DESC LIMIT 1)='active'
-      ORDER BY l.created_at DESC`).all());
+    const rows = (await db.prepare(`SELECT l.* ${publicListings}`).all());
     return json(res, 200, { listings: await Promise.all(rows.map(listingRow)) });
   }
   async function expireRequests(){
