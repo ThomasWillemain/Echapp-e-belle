@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { randomBytes, createHmac, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, createHmac, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdir, readFile, stat } from 'node:fs/promises';
@@ -626,8 +626,13 @@ async function mailWorker(req,res){
  const claim=randomBytes(16).toString('hex');
  const item=await db.prepare(`UPDATE mail_outbox SET lease=?,available=unixepoch()+1800,attempts=attempts+1 WHERE id=(
  SELECT id FROM mail_outbox WHERE sent IS NULL AND attempts<4 AND available<=unixepoch() AND created>unixepoch()-172800
- ORDER BY (kind='account'),id LIMIT 1) RETURNING id,user_id,kind,ref`).get(claim);
+ ORDER BY (kind='photo_threat') DESC,(kind='account'),id LIMIT 1) RETURNING id,user_id,kind,ref,created`).get(claim);
  if(!item)return json(res,200,{empty:true});
+ if(item.kind==='photo_threat'&&item.user_id==='system:photo'){
+   return json(res,200,{id:item.id,lease:claim,to:'thomas.projet02@gmail.com',
+     subject:'Échappée belle — Photo suspecte bloquée',
+     body:'Première détection le '+new Date(Number(item.created)*1000).toISOString()+' (UTC). Une ou plusieurs photos suspectes ont été refusées avant enregistrement. Les alertes sont regroupées par tranche de 15 minutes. Un faux positif reste possible. Aucun fichier joint.'});
+ }
  const user=await db.prepare('SELECT email FROM users WHERE id=?').get(item.user_id);
  if(!user||!/^[^\s,;<>@]+@[^\s,;<>@]+\.[^\s,;<>@]+$/.test(user.email))return json(res,200,{empty:true});
  const message=await mailContent({...item,email:user.email});
@@ -844,6 +849,74 @@ window.addEventListener('pagehide',reset)
 </script></html>`;
 // Le navigateur produit des JPEG via canvas. Ne conserver que les segments
 // nécessaires à l'affichage, sans métadonnées ni contenu après la fin d'image.
+let photoIndex, photoRefresh, nextRefresh=0;
+const indexFresh=()=>photoIndex && Date.now()-photoIndex.readUInt32BE(4)*1000 < 72*3600000;
+async function refreshPhotos(){
+  if(photoRefresh)return photoRefresh;
+  if(Date.now()<nextRefresh)return;
+  photoRefresh=(async()=>{
+    nextRefresh=Date.now()+60000;
+    try{
+      const response=await fetch('https://github.com/ThomasWillemain/Echapp-e-belle/releases/download/photo-index-v1/photo-index.bin',{signal:AbortSignal.timeout(30000)});
+      const size=Number(response.headers.get('content-length'));
+      if(!response.ok||!Number.isInteger(size)||size<160044||size>128000044)throw Error();
+      const buf=Buffer.alloc(size);
+      let offset=0;
+      for await(const part of response.body){buf.set(part,offset);offset+=part.length;}
+      const age=Date.now()-buf.readUInt32BE(4)*1000;
+      if(offset!==size||buf.toString('ascii',0,4)!=='EB01'||size!==44+16*buf.readUInt32BE(8)||
+          age < -300000 || age>=72*3600000 ||
+          !createHash('sha256').update(buf.subarray(0,-32)).digest().equals(buf.subarray(-32)))throw Error();
+      photoIndex=buf;
+      nextRefresh=Date.now()+Math.min(6*3600000,Math.max(60000,72*3600000-age));
+      console.log('Photo signatures ready',buf.readUInt32BE(8));
+    }catch{console.error('Photo signature refresh failed');}
+  })();
+  try{await photoRefresh;}finally{photoRefresh=null;}
+}
+if(process.env.RENDER==='true')void refreshPhotos();
+function knownPhotoThreat(bytes){
+  for(const alg of ['sha256','sha1','md5']){
+    const hex=createHash(alg).update(bytes).digest('hex');
+    const key=createHash('sha256').update('photo1:'+hex).digest().subarray(0,16);
+    let lo=0, hi=photoIndex.readUInt32BE(8);
+    while(lo<hi){
+      const mid=(lo+hi)>>>1, pos=12+mid*16;
+      const cmp=key.compare(photoIndex,pos,pos+16);
+      if(!cmp)return true;
+      if(cmp<0)hi=mid;else lo=mid+1;
+    }
+  }
+  return false;
+}
+function suspiciousPhoto(bytes){
+  if(bytes.includes('EICAR-STANDARD-ANTIVIRUS-TEST-FILE')||
+     /<\?php\s|<script[\s>]/i.test(bytes.toString('latin1')))return true;
+  for(let i=bytes.indexOf('MZ');i>=0&&i+64<=bytes.length;i=bytes.indexOf('MZ',i+2)){
+    const p=i+bytes.readUInt32LE(i+60);
+    if(p>=i+64&&p+4<=bytes.length&&bytes.readUInt32LE(p)===0x4550)return true;
+  }
+  return false;
+}
+async function inspectPhoto(bytes){
+  if(!suspiciousPhoto(bytes)){
+    if(!indexFresh())await refreshPhotos();else void refreshPhotos();
+    if(!indexFresh())throw fail(503,'Analyse antivirus indisponible. Réessayez dans quelques minutes.');
+    if(!knownPhotoThreat(bytes))return;
+  }
+  try{
+    await db.prepare("INSERT OR IGNORE INTO mail_outbox(user_id,kind,ref) VALUES('system:photo','photo_threat',?)").run(String(Math.floor(Date.now()/900000)));
+  }catch{console.error('Photo blocked, security notification failed');}
+  throw fail(400,'Photo bloquée par le contrôle de sécurité.');
+}
+async function checkedPhoto(value){
+  if(typeof value==='string' && value.length<=3000000 && /^data:[^,]{0,100};base64,/.test(value)){
+    await inspectPhoto(Buffer.from(value.slice(value.indexOf(',')+1),'base64'));
+  }
+  const clean=cleanListingPhoto(value);
+  if(clean!==value)await inspectPhoto(Buffer.from(clean.split(',')[1],'base64'));
+  return clean;
+}
 function cleanListingPhoto(value) {
   const invalid = () => { throw fail(400, 'Photo non valide. Choisissez une autre image.'); };
   const prefix = 'data:image/jpeg;base64,';
@@ -989,7 +1062,7 @@ async function route(req, res) {
 
  if(req.method==='POST' && path==='/api/stripe/webhook')return stripeHook(req,res);
   if (req.method === 'GET' && path === '/api/health') {
-    return json(res, 200, { ok: true, paymentsConfigured: onlineReady(), mode: PAYPAL_MODE,
+    return json(res, 200, { ok: true, photoScanner:indexFresh()?'ready':'unavailable', paymentsConfigured: onlineReady(), mode: PAYPAL_MODE,
       stayPayment:onlineReady()?'direct-or-paypal':'direct-at-arrival',marketplaceApproved:process.env.PAYPAL_MARKETPLACE_APPROVED==='true',subscriptionPlanConfigured:stripeReady(),monthlyPlanVerified });
   }
   if (req.method === 'GET' && path === '/api/me') {
@@ -1094,7 +1167,7 @@ async function route(req, res) {
     const type = String(data.type || ''); const description = String(data.description || '').trim().slice(0, 5000);
     const price = Number(data.price); const images = Array.isArray(data.images) ? data.images.slice(0,3) : [];
     if (title.length < 3 || place.length < 2 || !allowedTypes.has(type) || !Number.isFinite(price) || price < 1 || price > 10000 || description.length < 20) throw fail(400, 'Vérifiez le titre, le lieu, le type, le prix et la description.');
-    for (let i=0;i<images.length;i++) images[i]=cleanListingPhoto(images[i]);
+    for (let i=0;i<images.length;i++) images[i]=await checkedPhoto(images[i]);
     const id = randomBytes(12).toString('hex');
     const declared=JSON.parse(declaration);
     if(declared.category==='Meublé en France'&&await db.prepare("SELECT id FROM listings WHERE json_extract(declaration_json,'$.registration')=? AND status!='removed'").get(declared.registration))throw fail(409,'Ce numéro est déjà associé à une annonce. Contactez l’équipe pour une correction.');
