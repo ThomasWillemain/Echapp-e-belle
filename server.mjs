@@ -112,11 +112,13 @@ const getCookie = (req, name) => (req.headers.cookie || '').split(';').map(x => 
 const cookie = (token, maxAge) => `eb_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${COOKIE_SECURE ? '; Secure' : ''}`;
 
 async function rawBody(req) {
+  const maxBytes = req.url.split('?')[0]==='/api/listings' ? BODY_LIMIT : 512*1024;
+  if (Number(req.headers['content-length'])>maxBytes) throw fail(413,'La requête est trop volumineuse.');
   let size = 0;
   const chunks = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > BODY_LIMIT) throw fail(413, 'La requête est trop volumineuse.');
+    if (size > maxBytes) throw fail(413, 'La requête est trop volumineuse.');
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString('utf8') || '{}';
@@ -840,6 +842,71 @@ async function load(next,p=0){
 }
 window.addEventListener('pagehide',reset)
 </script></html>`;
+// Le navigateur produit des JPEG via canvas. Ne conserver que les segments
+// nécessaires à l'affichage, sans métadonnées ni contenu après la fin d'image.
+function cleanListingPhoto(value) {
+  const invalid = () => { throw fail(400, 'Photo non valide. Choisissez une autre image.'); };
+  const prefix = 'data:image/jpeg;base64,';
+  if (typeof value !== 'string' || value.length > 3000000 || !value.startsWith(prefix)) invalid();
+  const encoded = value.slice(prefix.length);
+  const bytes = Buffer.from(encoded, 'base64');
+  if (bytes.length < 20 || bytes.toString('base64') !== encoded || bytes.readUInt16BE(0) !== 0xffd8) invalid();
+  const out = [bytes.subarray(0,2)];
+  let p=2, frame=false, quant=false, huffman=false, scans=0, segments=0;
+  while (p+1 < bytes.length && ++segments <= 512) {
+    const start=p;
+    if (bytes[p++] !== 255) invalid();
+    const marker=bytes[p++];
+    if (marker === 0xd9) {
+      if (!scans || p !== bytes.length) invalid();
+      out.push(bytes.subarray(start,p));
+      return prefix + Buffer.concat(out).toString('base64');
+    }
+    if (p+2 > bytes.length) invalid();
+    const length=bytes.readUInt16BE(p), end=p+length;
+    if (length<2 || end>bytes.length) invalid();
+    if ((marker>=0xe0 && marker<=0xef) || marker===0xfe) { p=end; continue; }
+    if (marker===0xc0 || marker===0xc2 || marker===0xc1) {
+      if (frame || length<11 || bytes[p+2]!==8) invalid();
+      const height=bytes.readUInt16BE(p+3), width=bytes.readUInt16BE(p+5), channels=bytes[p+7];
+      if (!width || !height || width>8192 || height>8192 || width*height>12000000 ||
+          ![1,3].includes(channels) || length!==8+3*channels) invalid();
+      frame=true;
+    } else if (marker===0xdb && length>=67) quant=true;
+    else if (marker===0xc4 && length>=20) huffman=true;
+    else if (marker===0xda) {
+      if (!frame || !quant || !huffman || length<8 || length!==6+2*bytes[p+2]) invalid();
+      scans++;
+    } else if (marker!==0xdd || length!==4) invalid();
+    out.push(bytes.subarray(start,end));
+    p=end;
+    if (marker===0xda) {
+      while (p+1<bytes.length) {
+        if (bytes[p]!==255) { p++; continue; }
+        if (bytes[p+1]===0 || (bytes[p+1]>=208 && bytes[p+1]<=215)) { p+=2; continue; }
+        break;
+      }
+      if (p===end) invalid();
+      out.push(bytes.subarray(end,p));
+    }
+  }
+  invalid();
+}
+
+// Plafond temporaire par identifiant, sans stocker l'adresse en clair.
+const loginWindows = new Map();
+function limitLogin(email) {
+  const key=hash('login:'+email), now=Date.now();
+  let bucket=loginWindows.get(key);
+  if (!bucket || bucket.until<=now) {
+    if (loginWindows.size>=5000) loginWindows.delete(loginWindows.keys().next().value);
+    bucket={until:now+60000,count:0};
+    loginWindows.set(key,bucket);
+  }
+  if (++bucket.count>10) throw fail(429,'Trop de tentatives. Réessayez dans une minute.');
+  return key;
+}
+
 async function route(req, res) {
   const url = new URL(req.url, BASE_URL);
   const path = url.pathname;
@@ -915,7 +982,7 @@ async function route(req, res) {
     if(google&&/^[\w-]+$/.test(google))html=html.replace('</head>','<meta name="google-site-verification" content="'+google+'"></head>');
     if(!remote)html=html.replace('<body>','<body><aside style="background:#143f40;color:white;text-align:center;padding:9px;font:14px system-ui">Démo gratuite · Données temporaires · Paiements désactivés · Utilisez des données fictives</aside>');
     else if(!stripeReady())html=html.replace('<body>','<body><aside style="text-align:center;padding:8px">Abonnements en cours de configuration · Paiements indisponibles</aside>');
-    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'",'X-Content-Type-Options':'nosniff'});
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",'X-Content-Type-Options':'nosniff'});
     return res.end(html);
   }
   if(!remote && req.method==='POST' && /^\/api\/(subscriptions|bookings|stripe|paypal)(\/|$)/.test(path))throw fail(403,'Paiements désactivés en démonstration.');
@@ -950,10 +1017,12 @@ async function route(req, res) {
     const data = await body(req);
     const email = String(data.email || '').trim().toLowerCase();
     const password = String(data.password || '');
+    const loginKey=limitLogin(email);
     const user = (await db.prepare('SELECT * FROM users WHERE email=?').get(email));
     const candidate = await scrypt(password, user?.salt || 'invalid-user-salt', 64);
     const expected = user ? Buffer.from(user.password_hash, 'hex') : Buffer.alloc(64);
     if (!user || !timingSafeEqual(candidate, expected)) throw fail(401, 'Adresse e-mail ou code incorrect.');
+    loginWindows.delete(loginKey);
     return await createSession(res, user.id, publicUser(user));
   }
   if(req.method==='POST'&&path==='/api/privacy'){
@@ -1025,7 +1094,7 @@ async function route(req, res) {
     const type = String(data.type || ''); const description = String(data.description || '').trim().slice(0, 5000);
     const price = Number(data.price); const images = Array.isArray(data.images) ? data.images.slice(0,3) : [];
     if (title.length < 3 || place.length < 2 || !allowedTypes.has(type) || !Number.isFinite(price) || price < 1 || price > 10000 || description.length < 20) throw fail(400, 'Vérifiez le titre, le lieu, le type, le prix et la description.');
-    if (images.some(x => typeof x !== 'string' || x.length > 3_000_000 || !/^data:image\/(?:jpeg|png|webp);base64,/i.test(x))) throw fail(400, 'Une photo a un format ou une taille non valide.');
+    for (let i=0;i<images.length;i++) images[i]=cleanListingPhoto(images[i]);
     const id = randomBytes(12).toString('hex');
     const declared=JSON.parse(declaration);
     if(declared.category==='Meublé en France'&&await db.prepare("SELECT id FROM listings WHERE json_extract(declaration_json,'$.registration')=? AND status!='removed'").get(declared.registration))throw fail(409,'Ce numéro est déjà associé à une annonce. Contactez l’équipe pour une correction.');
@@ -1253,13 +1322,26 @@ async function serveStatic(req,res,path) {
   if(file!==PUBLIC_DIR&&!file.startsWith(`${PUBLIC_DIR}${sep}`))return json(res,400,{error:'Adresse invalide.'});
   try{
     const info=await stat(file);if(!info.isFile())throw new Error('not a file');
-    const data=await readFile(file);res.writeHead(200,{'Content-Type':mimeTypes[extname(file).toLowerCase()]||'application/octet-stream','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer'});res.end(req.method==='HEAD'?undefined:data);
+    const data=await readFile(file);res.writeHead(200,{'Content-Type':mimeTypes[extname(file).toLowerCase()]||'application/octet-stream','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",'Referrer-Policy':'no-referrer'});res.end(req.method==='HEAD'?undefined:data);
   }catch{return json(res,404,{error:'Page introuvable.'});}
 }
 
 const windows=new Map();
 const artCache=new Map(),artSources=["https://images.unsplash.com/photo-1571896349842-33c89424de2d?fm=jpg&fit=crop&w=1200&h=630","https://images.unsplash.com/photo-1571896349842-33c89424de2d?fm=jpg&fit=crop&w=1400&q=90","https://images.unsplash.com/photo-1534528741775-53994a69daeb?fm=jpg&fit=crop&w=80&q=80","https://images.unsplash.com/photo-1500648767791-00dcc994a43e?fm=jpg&fit=crop&w=80&q=80","https://images.unsplash.com/photo-1531123897727-8f129e1688ce?fm=jpg&fit=crop&w=80&q=80","https://images.unsplash.com/photo-1510414842594-a61c69b5ae57?fm=jpg&fit=crop&w=1200&q=90"];
-const server=http.createServer(async(req,res)=>{
+setInterval(()=>{
+  const now=Date.now();
+  for (const [key,bucket] of loginWindows) if(bucket.until<=now) loginWindows.delete(key);
+  for (const [key,times] of windows) if(times.at(-1)<=now-60000) windows.delete(key);
+},60000).unref();
+const server=http.createServer({headersTimeout:15000,requestTimeout:60000},async(req,res)=>{
+  res.setHeader('X-Frame-Options','DENY');
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=(), usb=()');
+  res.setHeader('Cross-Origin-Opener-Policy','same-origin-allow-popups');
+  res.setHeader('Referrer-Policy','no-referrer');
+  if(BASE_URL.startsWith('https://')) res.setHeader('Strict-Transport-Security','max-age=31536000');
+  if(req.method==='POST' && req.headers['sec-fetch-site']==='cross-site')
+    return json(res,403,{error:'Origine non autorisée.'});
   const ip=req.socket.remoteAddress||'unknown';const now=Date.now();const bucket=windows.get(ip)||[];const recent=bucket.filter(t=>now-t<60_000);if(recent.length>=120)return json(res,429,{error:'Trop de requêtes. Réessayez dans une minute.'});recent.push(now);windows.set(ip,recent);
   try{await route(req,res);}catch(error){const status=error.status||500;if(status>=500)console.error(error);if(!res.headersSent)json(res,status,{error:status>=500?"Service temporairement indisponible.":error.message||'Une erreur est survenue.',code:error.code});else res.end();}
 });
