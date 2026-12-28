@@ -339,6 +339,17 @@ const publicListings=`FROM listings l WHERE l.status='active' AND l.declaration_
       (SELECT status FROM subscriptions WHERE user_id=l.owner_id ORDER BY (status='active') DESC, updated_at DESC LIMIT 1)='active'
       ORDER BY l.created_at DESC`;
 const guides = {
+  '/outils-location-saisonniere': {
+    label:'Outils gratuits',target:'outils',action:'Préparer mon annonce',
+    title:'Outils gratuits pour votre location saisonnière',
+    intro:'Estimez vos revenus locatifs, rédigez une annonce et téléchargez un inventaire de logement. Sans inscription, vos saisies restent dans votre navigateur.',
+    sections:[
+      ['Guide du propriétaire · avant la mise en ligne','Vérifiez les formalités locales auprès de votre mairie. Photographiez chaque pièce, détaillez les couchages et mesurez les distances annoncées. Indiquez aussi les contraintes comme un escalier ou le bruit de la rue.'],
+      ['Avant de confirmer un séjour','Vérifiez le calendrier sur tous vos canaux. Faites préciser les dates et le nombre de voyageurs. Récapitulez le montant total, les frais obligatoires, les conditions d’annulation et les modalités de règlement par écrit.'],
+      ['À chaque arrivée et départ','Parcourez le logement pièce par pièce avec le voyageur. Notez le nombre et l’état des équipements dans l’inventaire et conservez chacun une copie. Après le séjour, actualisez votre liste avant la prochaine arrivée.'],
+      ['Comment choisir un canal de diffusion ?','Comparez le coût sur une saison complète, y compris les mois creux. <a href="/location-vacances-sans-commission">Simulez une commission et un abonnement</a> avec les mêmes recettes.']
+    ]
+  },
   '/location-vacances-sans-commission': {
     label:'Comparer les frais', target:'comparateur', action:'Préparer mon annonce',
     title:'Location de vacances sans commission ou au pourcentage ?',
@@ -368,6 +379,7 @@ const guides = {
     intro:'Propriétaires particuliers et professionnels, préparez votre annonce de location saisonnière gratuitement. La publication coûte 10 € par mois.',
     sections:[
       ['Combien coûte la publication sans commission ?', 'Le forfait hôte de 10 € par mois reste dû même si vous ne recevez aucune réservation. <a href="/location-vacances-sans-commission">Comparer le forfait à une commission sur ma saison</a>.'],
+      ['Préparer une saison','<a href="/outils-location-saisonniere">Calculer mes revenus, générer mon texte et télécharger un inventaire</a>. Ces outils sont gratuits et ne nécessitent pas de compte.'],
       ['Comment déposer votre annonce','Sur la <a href="/#hotes">page des propriétaires</a>, choisissez « Créer mon annonce » puis connectez-vous. Activez votre abonnement avant de soumettre votre annonce. Indiquez la commune, le type d’hébergement, votre statut et le nombre de voyageurs. L’équipe examine la déclaration avant publication. Un abonnement actif est nécessaire pour rendre le logement visible.'],
       ['Un exemple de description précise','« Appartement de 42 m² au deuxième étage sans ascenseur. Une chambre avec lit de 160 cm et un canapé convertible dans le salon. Plage à 12 minutes à pied par un chemin en pente. Draps fournis, parking public payant à 200 m. » Remplacez chaque détail par les caractéristiques réelles de votre logement.'],
       ['Montrez le logement pièce par pièce','Commencez par une vue d’ensemble en lumière naturelle. Ajoutez une photo de chaque couchage et de la salle de bains. Indiquez si la terrasse ou le jardin est partagé.'],
@@ -449,6 +461,41 @@ function hostInvite(){
   </script>`;
 }
 function guideExtras(g,canonical){
+  if(g.target==='outils')return `<style>.gridtools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:0 18px}.gridtools input,#draft{width:100%;box-sizing:border-box}.tool button{margin:4px 8px 8px 0}.tool output{display:block;font-weight:700;line-height:1.55}.tool a{color:inherit;text-decoration:underline} @media print{nav,footer,button,main>a,main>.tool{display:none}}</style>
+  <section class="tool"><h2>Simulateur de revenus et de rentabilité</h2>
+  <p>Choisissez une période de 12 mois. Remplacez les chiffres d’exemple par vos prévisions. Le nombre de nuits est une hypothèse, à adapter aux règles locales.</p>
+  <div class="gridtools" id="income">
+  <label>Nuits louées par an<input type="number" min="0" max="366" required value="60"></label>
+  <label>Prix moyen par nuit (€)<input type="number" min="0" max="100000" step="0.01" required value="95"></label>
+  <label>Coût par nuit louée (€)<input type="number" min="0" max="100000" step="0.01" required value="15"></label>
+  <label>Frais fixes annuels (€)<input type="number" min="0" max="10000000" step="0.01" required value="900"></label>
+  <label>Coût du bien et travaux (€)<input type="number" min="0" max="1000000000" step="0.01" required value="150000"></label></div>
+  <output id="report" aria-live="polite"></output><p>Recettes = nuits × prix moyen. Le solde déduit les coûts par nuit et les frais fixes, abonnement compris si vous l’ajoutez. Rendement indicatif = solde ÷ coût du bien. Hors financement et fiscalité.</p></section>
+  <section class="tool"><h2>Générateur de description d’annonce</h2><p>Précisez les éléments que vous pouvez vérifier. Gardez votre adresse exacte pour les échanges privés.</p>
+  <div id="copyfields" class="gridtools"><label>Type de logement<input maxlength="60" placeholder="Gîte"></label><label>Commune<input maxlength="80" placeholder="Tupigny"></label><label>Capacité<input type="number" min="1" max="1000" required placeholder="4"></label><label>Couchages<input maxlength="150" placeholder="Un lit double et deux lits simples"></label><label>Points forts<input maxlength="220" placeholder="Jardin clos, terrasse"></label><label>À savoir<input maxlength="220" placeholder="Chambres à l’étage"></label></div>
+  <label>Votre texte modifiable<textarea id="draft" rows="6" placeholder="Indiquez le type, la commune et la capacité pour commencer."></textarea></label>
+  <button type="button" id="generate">Générer le texte</button><button type="button" id="savecopy">Télécharger le texte</button><output id="notice" role="status"></output></section>
+  <section class="tool"><h2>Modèle d’inventaire à télécharger</h2><p>Ouvrez le fichier CSV dans un tableur. Adaptez les exemples à votre logement avant de l’imprimer.</p><button id="stock" type="button">Télécharger l’inventaire (.csv)</button><button type="button" id="printguide">Imprimer le guide</button></section>
+  <script>
+  const byId=id=>document.getElementById(id),inputs=[...document.querySelectorAll('#income input')],fields=[...document.querySelectorAll('#copyfields input')];
+  function updateIncome(){
+    const report=byId('report');
+    if(!inputs.every(x=>x.checkValidity())){report.textContent='Vérifiez chaque montant et indiquez entre 0 et 366 nuits entières.';return}
+    const [n,p,c,f,b]=inputs.map((x,i)=>i?Math.round(x.valueAsNumber*100):x.valueAsNumber);
+    const gross=n*p,net=gross-n*c-f,eur=cents=>(cents/100).toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
+    report.textContent='Recettes : '+eur(gross)+' · Solde : '+eur(net)+' · Rendement : '+(b?(net/b).toLocaleString('fr-FR',{style:'percent',minimumFractionDigits:2}):'non calculé (coût du bien nul)');
+  }
+  inputs.forEach(i=>i.addEventListener('input',updateIncome));updateIncome();
+  function saveFile(name,type,content){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([content],{type:type+';charset=utf-8'}));a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),3000)}
+  byId('generate').onclick=()=>{
+    const [kind,city,n,beds,pros,note]=fields.map(x=>x.value.trim()),msg=byId('notice');
+    if(!kind||!city||!fields[2].checkValidity()){msg.textContent='Vérifiez le logement, la commune et la capacité entière.';return}
+    byId('draft').value=[kind+' à '+city+' pour '+Number(n)+' '+(Number(n)===1?'personne':'personnes'),beds&&'Couchages : '+beds,pros&&'Sur place : '+pros,note&&'À savoir : '+note,'Pour vérifier les disponibilités, précisez vos dates et le nombre de voyageurs.'].filter(Boolean).join(String.fromCharCode(10,10));msg.textContent='Brouillon créé. Relisez-le avant de le partager.';
+  };
+  byId('savecopy').onclick=()=>{const v=byId('draft').value;if(v.trim())saveFile('annonce.txt','text/plain',v);else byId('notice').textContent='Rédigez ou générez votre annonce avant le téléchargement.'};
+  byId('stock').onclick=()=>saveFile('inventaire.csv','text/csv',String.fromCharCode(65279)+['Pièce;Équipement;Quantité;État à l’arrivée;État au départ;Observations','Entrée;Clés;;;;','Séjour;Canapé;;;;','Cuisine;Vaisselle;;;;','Cuisine;Réfrigérateur;;;;','Chambre;Literie;;;;','Salle de bains;Serviettes;;;;','Extérieur;Mobilier;;;;'].join(String.fromCharCode(13,10)));
+  byId('printguide').onclick=()=>window.print();
+  </script>`;
   if(g.target==='comparateur')return `<section class="tool"><h2>Simuler mes frais de diffusion</h2>
   <p>Exemple modifiable. Utilisez le montant brut des réservations sur toute la période choisie. Le taux proposé est fictif.</p>
   <div id="budget"><label>Réservations sur la période (€)<input id="volume" type="number" min="0" max="10000000" step="0.01" value="1200" required></label>
@@ -488,7 +535,7 @@ ${g.target?`<meta name="robots" content="index,follow,max-image-preview:large"><
 <style>.invite{padding:clamp(20px,4vw,36px);background:#163c46;color:white;border-radius:20px}.invite h2{margin:12px 0;font-size:30px}.invite strong{font-size:26px;color:#c5f6db}.invite a{color:white}.invite .start{display:inline-block;background:#d8eee2;color:#163c46;border-radius:28px;padding:12px 18px;text-decoration:none;margin:5px 12px 5px 0}.invite small{letter-spacing:.1em;color:#d8eee2}.spread button{font-size:15px;margin:0 6px 6px 0;padding:10px 16px}.spread{overflow-wrap:anywhere}#draft input{max-width:none}#draft textarea{min-height:145px}.tool{background:#e2f1e9;padding:clamp(16px,4vw,32px);border-radius:20px;margin-top:30px}.tool h2{margin:0}.tool label,.tool small{display:block;font-size:15px}.tool small{margin-top:8px}.tool input{max-width:15em}.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr));gap:14px}.pair fieldset{min-width:0;background:white;border:0;border-radius:14px;padding:18px;margin:0}.pair legend{background:#126861;color:white;border-radius:20px;padding:4px 14px}.pair output{font-size:24px;font-weight:750}.tool strong{display:block;margin-top:18px}#ready label{display:flex;align-items:flex-start;gap:12px;padding:10px 0;border-bottom:1px solid #bfdad0;cursor:pointer}#ready input{flex:none;width:18px;height:18px;margin:4px 0;accent-color:#126861}body{max-width:740px;margin:auto;padding:5vw 6vw;background:#f4f8f6;color:#163c46;font:17px/1.65 system-ui}a{color:#126861;font-weight:650}nav{display:flex;flex-wrap:wrap;gap:1em;font-size:14px;border-bottom:1px solid #cddfda;padding-bottom:20px}nav a:first-child{margin-right:auto;font-size:19px;text-decoration:none}h1{font-size:clamp(36px,6vw,62px);letter-spacing:-.055em;line-height:1.06;margin-bottom:16px}main>p{font-size:20px;color:#37625e}h2{font-size:22px;line-height:1.25;margin:32px 0 0}section p{margin-top:8px}input,textarea{width:100%;display:block;font:inherit;box-sizing:border-box;padding:12px;border:1px solid #9dbab4;border-radius:10px;margin:6px 0 20px}button{background:#167b76;color:white;border:0;border-radius:20px;padding:12px 24px;font:inherit;cursor:pointer}footer{margin-top:42px;border-top:1px solid #cddfda;padding:24px 0;display:flex;flex-wrap:wrap;gap:16px}main>a{display:inline-block;margin:16px 0;padding:13px 22px;color:white;background:#167b76;border-radius:28px;text-decoration:none}</style></head>
 <body><nav><a href="/">↗ Échappée belle</a>${guideLinks}</nav><main><h1>${g.title}</h1><p>${g.intro}</p>${g.target==='hotes'?hostInvite():''}${guideExtras(g,canonical)}
 ${g.sections.map(([title,body])=>`<section><h2>${title}</h2><p>${body}</p></section>`).join('')}
-${g===legalPages['/retractation']?withdrawalForm:g===legalPages['/contact']?contactForm:g.target?`<a href="${g.target==='comparateur'?'/devenir-hote':'/#'+(g.target==='hotes'?'publier':g.target)}">${g.action} ↗</a>`:'<a href="/contact">Contacter l’équipe ↗</a>'}</main><footer>${legalLinks}</footer></body></html>`;
+${g===legalPages['/retractation']?withdrawalForm:g===legalPages['/contact']?contactForm:g.target?`<a href="${['comparateur','outils'].includes(g.target)?'/devenir-hote':'/#'+(g.target==='hotes'?'publier':g.target)}">${g.action} ↗</a>`:'<a href="/contact">Contacter l’équipe ↗</a>'}</main><footer>${legalLinks}</footer></body></html>`;
 }
 
 await db.exec(`
