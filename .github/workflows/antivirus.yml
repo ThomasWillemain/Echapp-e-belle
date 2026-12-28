@@ -9,6 +9,9 @@ permissions:
   contents: read
 jobs:
   scan:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -24,3 +27,30 @@ jobs:
           clamscan --version
       - name: Analyser les fichiers du dépôt
         run: clamscan --recursive --infected --exclude-dir='^\./\.git$' --follow-dir-symlinks=0 --follow-file-symlinks=0 .
+      - name: Construire les empreintes des fichiers malveillants
+        run: |
+          mkdir -p "$RUNNER_TEMP/index"
+          cd "$RUNNER_TEMP/index"
+          for db in /var/lib/clamav/{main,daily}.{cvd,cld}; do
+            if test -f "$db"; then sigtool --unpack="$db"; fi
+          done
+          python3 - <<'PY'
+          import hashlib, pathlib, struct, time
+          hashes=set()
+          for f in pathlib.Path('.').glob('*.[hs]db'):
+              with f.open('rb') as lines:
+                  for line in lines:
+                      key=line.partition(b':')[0].lower()
+                      if len(key) in (32,40,64):
+                          hashes.add(hashlib.sha256(b'photo1:'+key).digest()[:16])
+          print('Fingerprints:',len(hashes))
+          assert 10000 < len(hashes) < 8000000
+          data=struct.pack('>4sII',b'EB01',int(time.time()),len(hashes))+b''.join(sorted(hashes))
+          pathlib.Path('photo-index.bin').write_bytes(data+hashlib.sha256(data).digest())
+          PY
+      - name: Actualiser la liste publique sans données utilisateur
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view photo-index-v1 >/dev/null || gh release create photo-index-v1 --target "$GITHUB_SHA" --prerelease --latest=false --title "Protection photos" --notes "Empreintes dérivées des signatures de fichiers de ClamAV (main et daily)."
+          gh release upload photo-index-v1 "$RUNNER_TEMP/index/photo-index.bin" --clobber
