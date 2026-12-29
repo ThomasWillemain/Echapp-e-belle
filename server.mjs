@@ -273,7 +273,7 @@ const stripeReady = () => Boolean(remote && linkId && process.env.STRIPE_SECRET_
 let connectReady=false;
 async function connectApi(path,fields,account,key){
   if(!stripeReady())throw fail(503,'Stripe indisponible.');
-  const headers={Authorization:'Bearer '+process.env.STRIPE_SECRET_KEY};
+  const headers={Authorization:'Bearer '+process.env.STRIPE_SECRET_KEY,'Stripe-Version':'2025-09-30.clover'};
   if(account)headers['Stripe-Account']=account;
   if(key)headers['Idempotency-Key']=key;
   const r=await fetch('https://api.stripe.com/v1/'+path,{headers,method:fields?'POST':'GET',
