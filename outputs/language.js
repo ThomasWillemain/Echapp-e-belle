@@ -782,6 +782,8 @@ function setLocale(locale){
  localStorage.setItem('echappeebelle_locale',locale); applyLocale(); if(typeof render==='function')render();
 }
 const destinations=[
+["Pays d’établissement du propriétaire","Host’s country of establishment","País de establecimiento del anfitrión","Paese di stabilimento dell’host","País de estabelecimento do anfitrião","Sitzland des Gastgebers","Страна регистрации владельца","بلد تسجيل نشاط المضيف"],
+["Indiquez le pays de votre activité, même si le logement est ailleurs. Stripe vérifie votre éligibilité. Le paiement sur place reste possible.","Select your business country even if the property is elsewhere. Stripe checks eligibility. Payment on arrival remains available.","Indica el país de tu actividad aunque el alojamiento esté en otro lugar. Stripe verifica los requisitos. Se puede pagar al llegar.","Indica il paese della tua attività anche se l’alloggio è altrove. Stripe verifica i requisiti. Resta possibile pagare sul posto.","Indique o país da atividade, mesmo se o alojamento for noutro país. A Stripe verifica a elegibilidade. Pode pagar no local.","Wähle deinen Geschäftssitz, auch wenn die Unterkunft woanders liegt. Stripe prüft die Voraussetzungen. Zahlung vor Ort bleibt möglich.","Укажите страну деятельности, даже если жильё в другой стране. Stripe проверит доступность. Оплата на месте доступна.","اختر بلد نشاطك حتى لو كان السكن في بلد آخر. تتحقق Stripe من أهليتك. يبقى الدفع عند الوصول متاحًا."],
  [
   "En France ou à l’étranger, cherchez par ville ou pays et échangez directement avec les propriétaires.",
   "Search by city or country in France and abroad, and talk directly to owners.",

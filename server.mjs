@@ -274,6 +274,24 @@ const stripeReady = () => Boolean(remote && linkId && process.env.STRIPE_SECRET_
 
 // Separate direct charges on the host's Stripe account from platform subscriptions.
 let connectReady=false;
+const merchantCountries='AE AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GI GR HK HR HU IE IN IT JP LI LT LU LV MT MX MY NL NO NZ PL PT RO SE SG SI SK TH US'.split(' ');
+async function createMerchant(user,country){
+  if(!merchantCountries.includes(country))throw fail(400,'Choisissez votre pays d’établissement Stripe. Le paiement sur place reste possible.');
+  const payload={identity:{country},dashboard:'full',
+    defaults:{responsibilities:{fees_collector:'stripe',losses_collector:'stripe'}},
+    configuration:{merchant:{capabilities:{card_payments:{requested:true}}}}};
+  const response=await fetch('https://api.stripe.com/v2/core/accounts',{
+    method:'POST',headers:{Authorization:'Bearer '+process.env.STRIPE_SECRET_KEY,
+      'Content-Type':'application/json','Stripe-Version':'2026-12-16.endive',
+      'Idempotency-Key':'eb-merchant-v2-'+user},
+    body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
+  const a=await response.json().catch(()=>({}));
+  if(!response.ok||!/^acct_[a-zA-Z0-9]+$/.test(a.id||'')||a.livemode!==/^[sr]k_live_/.test(process.env.STRIPE_SECRET_KEY)){
+    console.warn('Stripe merchant',response.status,String(a.error?.code||'invalid_response').slice(0,55));
+    throw fail(503,'Stripe n’a pas confirmé le compte marchand. Vérifiez votre pays ou contactez le support. Le paiement sur place reste disponible.');
+  }
+  return a;
+}
 async function connectApi(path,fields,account,key){
   if(!stripeReady())throw fail(503,'Stripe indisponible.');
   const headers={Authorization:'Bearer '+process.env.STRIPE_SECRET_KEY,'Stripe-Version':'2025-09-30.clover'};
@@ -1154,7 +1172,7 @@ async function route(req, res) {
     if(!connectReady||data.consent!==true||await subscriptionStatus(s.id)!=='active')throw fail(403,'Compte Stripe Connect et abonnement actif nécessaires.');
     let acct=(await db.prepare('SELECT card_host FROM users WHERE id=?').get(s.id)).card_host;
     if(!acct){
-      const a=await connectApi('accounts',{type:'standard'},null,'host-'+s.id);
+      const a=await createMerchant(s.id,data.country);
       if(!/^acct_[a-zA-Z0-9]+$/.test(a.id))throw fail(503,'Compte Stripe indisponible.');
       await db.prepare('UPDATE users SET card_host=? WHERE id=? AND card_host IS NULL').run(a.id,s.id);
       acct=(await db.prepare('SELECT card_host FROM users WHERE id=?').get(s.id)).card_host;
@@ -1285,7 +1303,7 @@ async function route(req, res) {
       JOIN users o ON o.id=b.owner_id WHERE b.guest_id=? OR b.owner_id=? ORDER BY b.created_at DESC`).all(s.id,s.id));
     const reviews = (await db.prepare(`SELECT r.*, b.listing_id FROM reviews r JOIN bookings b ON b.id=r.booking_id
       JOIN listings l ON l.id=b.listing_id WHERE l.owner_id=?`).all(s.id));
-    return json(res, 200, { listings, bookings, reviews, cardReady:connectReady,cardLinked:hostCard.card_enabled==='yes', paypalReady:onlineReady(),sellerLinked:Boolean((await db.prepare('SELECT paypal_merchant_id FROM users WHERE id=?').get(s.id)).paypal_merchant_id),subscription: await subscriptionStatus(s.id) });
+    return json(res, 200, { listings, bookings, reviews, cardReady:connectReady,merchantCountries:hostCard.card_host?[]:merchantCountries,cardLinked:hostCard.card_enabled==='yes', paypalReady:onlineReady(),sellerLinked:Boolean((await db.prepare('SELECT paypal_merchant_id FROM users WHERE id=?').get(s.id)).paypal_merchant_id),subscription: await subscriptionStatus(s.id) });
   }
   if (req.method === 'POST' && path === '/api/listings') {
     const s = await requireSession(req); const data = await body(req);
