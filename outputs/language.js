@@ -779,14 +779,108 @@ added.push(...[["Statut","Estado","Status"],["Inactif","Inativo","Inaktiv"],["Ac
 const originals=new WeakMap();
 function setLocale(locale){
  if(!['fr','en','es','it','ru','ar','de','pt'].includes(locale))return;
- localStorage.setItem('echappeebelle_locale',locale); applyLocale();
+ localStorage.setItem('echappeebelle_locale',locale); applyLocale(); if(typeof render==='function')render();
 }
+const destinations=[
+ [
+  "En France ou à l’étranger, cherchez par ville ou pays et échangez directement avec les propriétaires.",
+  "Search by city or country in France and abroad, and talk directly to owners.",
+  "Busca por ciudad o país en Francia y en el extranjero y habla con los propietarios.",
+  "Cerca per città o paese in Francia e all’estero e parla con i proprietari.",
+  "Pesquise por cidade ou país em França e no estrangeiro e fale com os proprietários.",
+  "Suche in Frankreich und weltweit nach Stadt oder Land und kontaktiere die Gastgeber direkt.",
+  "Ищите жильё по городу или стране во Франции и за её пределами и общайтесь с владельцами.",
+  "ابحث بالمدينة أو البلد في فرنسا وخارجها وتواصل مباشرة مع المالكين."
+ ],
+ [
+  "Ville, pays ou région…",
+  "City, country or region…",
+  "Ciudad, país o región…",
+  "Città, paese o regione…",
+  "Cidade, país ou região…",
+  "Stadt, Land oder Region…",
+  "Город, страна или регион…",
+  "المدينة أو البلد أو المنطقة…"
+ ],
+ [
+  "Pays du logement",
+  "Property country",
+  "País del alojamiento",
+  "Paese dell’alloggio",
+  "País do alojamento",
+  "Land der Unterkunft",
+  "Страна размещения",
+  "بلد الإقامة"
+ ],
+ [
+  "Catégorie du logement",
+  "Property category",
+  "Categoría del alojamiento",
+  "Categoria dell’alloggio",
+  "Categoria do alojamento",
+  "Art der Unterkunft",
+  "Категория жилья",
+  "فئة السكن"
+ ],
+ [
+  "Meublé en France",
+  "Furnished rental in France",
+  "Alquiler amueblado en Francia",
+  "Alloggio ammobiliato in Francia",
+  "Alojamento mobilado em França",
+  "Möblierte Unterkunft in Frankreich",
+  "Меблированное жильё во Франции",
+  "سكن مفروش في فرنسا"
+ ],
+ [
+  "Autre hébergement en France",
+  "Other accommodation in France",
+  "Otro alojamiento en Francia",
+  "Altro alloggio in Francia",
+  "Outro alojamento em França",
+  "Andere Unterkunft in Frankreich",
+  "Другое жильё во Франции",
+  "سكن آخر في فرنسا"
+ ],
+ [
+  "Hébergement hors de France",
+  "Accommodation outside France",
+  "Alojamiento fuera de Francia",
+  "Alloggio fuori dalla Francia",
+  "Alojamento fora de França",
+  "Unterkunft außerhalb Frankreichs",
+  "Жильё за пределами Франции",
+  "سكن خارج فرنسا"
+ ],
+ [
+  "Paiement sur place ou par carte bancaire",
+  "Pay on arrival or by card",
+  "Pago en el alojamiento o con tarjeta",
+  "Pagamento in loco o con carta",
+  "Pagamento no local ou por cartão",
+  "Vor Ort oder per Karte zahlen",
+  "Оплата на месте или картой",
+  "الدفع عند الوصول أو بالبطاقة"
+ ],
+ [
+  "Tarifs en euros. Payez l’hôte à l’arrivée ou, si son compte Stripe Connect le permet, par carte dans « Mes voyages » après confirmation et avant le jour d’arrivée.",
+  "Prices in euros. Pay your host on arrival or, if their Stripe Connect account allows it, by card in My trips after confirmation and before arrival day.",
+  "Precios en euros. Paga al llegar o, si Stripe Connect lo permite, con tarjeta en Mis viajes tras la confirmación y antes del día de llegada.",
+  "Prezzi in euro. Paga all’arrivo o, se Stripe Connect lo consente, con carta in I miei viaggi dopo la conferma e prima del giorno di arrivo.",
+  "Preços em euros. Pague à chegada ou, se o Stripe Connect permitir, por cartão em As minhas viagens após a confirmação e antes do dia da chegada.",
+  "Preise in Euro. Zahle bei Ankunft oder, wenn Stripe Connect es erlaubt, nach Bestätigung vor dem Anreisetag per Karte unter Meine Reisen.",
+  "Цены в евро. Оплата при заезде или, если доступен Stripe Connect, картой в разделе «Мои поездки» после подтверждения до дня заезда.",
+  "الأسعار باليورو. ادفع عند الوصول أو بالبطاقة عبر «رحلاتي» بعد التأكيد وقبل يوم الوصول إذا أتاح حساب المضيف في Stripe Connect ذلك."
+ ]
+];
 function applyLocale(){
  const locale=localStorage.getItem('echappeebelle_locale')||'fr';
  document.documentElement.lang=locale;
  document.documentElement.dir=locale==='ar'?'rtl':'ltr';
  const [table,col]=['pt','de'].includes(locale)?[added,locale==='pt'?1:2]:['ru','ar'].includes(locale)?[extraRows,locale==='ru'?1:2]:[localeRows,['fr','en','es','it'].indexOf(locale)];
  const map=new Map(table.map(r=>[r[0],r[col]]));
+ const index=['fr','en','es','it','pt','de','ru','ar'].indexOf(locale);
+ for(const row of destinations)map.set(row[0],row[index]);
  function change(n,key){
    const old=originals.get(n);
    const src=old && old.last===n[key]?old.src:n[key];

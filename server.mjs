@@ -198,7 +198,10 @@ function checkNights(listing,start,end,exclude=''){
  }
  return {sql,args};
 }
+const foreignRegions = new Set('AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO GA GB GD GE GG GH GI GL GM GN GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MG MH MK ML MM MN MO MP MR MS MT MU MV MW MX MY MZ NA NE NF NG NI NL NO NP NR NU NZ OM PA PE PG PH PK PL PN PR PS PT PW PY QA RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WS YE ZA ZM ZW'.split(' '));
 function listingDeclaration(data){
+  const country=data.category==='Hébergement hors de France'?data.country:'FR';
+  if(data.category==='Hébergement hors de France' ? !foreignRegions.has(country) : data.country && data.country!=='FR')throw fail(400,'Vérifiez le pays et la catégorie du logement.');
   const hostType=String(data.hostType||''),category=String(data.category||''),capacity=Number(data.capacity);
   const registration=category==='Meublé en France'?String(data.registration||'').replace(/\s/g,'').toUpperCase():String(data.registration||'').trim();
   const professional=hostType==='Professionnel'?String(data.professional||'').trim():'';
@@ -208,14 +211,14 @@ function listingDeclaration(data){
   if(registration.length>80||category==='Meublé en France'&&(!validNumber(registration)||!['Oui','Non'].includes(residence)))throw fail(400,'Vérifiez les 13 caractères du numéro de meublé et le statut de résidence principale.');
   const quotas=residence==='Oui'?annualDeclaration(data):null;
   if(data.attestation!==termsVersion)throw fail(400,'La déclaration de l’hôte est nécessaire.');
-  return JSON.stringify({hostType,category,capacity,professional,registration,residence,quotas,version:termsVersion,declaredAt:nowIso()});
+  return JSON.stringify({country,hostType,category,capacity,professional,registration,residence,quotas,version:termsVersion,declaredAt:nowIso()});
 }
 async function listingRow(row) {
-  const {hostType,capacity,registration,professional}=JSON.parse(row.declaration_json||'{}');
+  const {country,category,hostType,capacity,registration,professional}=JSON.parse(row.declaration_json||'{}');
   const owner = (await db.prepare('SELECT name FROM users WHERE id=?').get(row.owner_id));
   const review = (await db.prepare(`SELECT AVG(r.rating) rating, COUNT(*) count FROM reviews r
     JOIN bookings b ON b.id=r.booking_id WHERE b.listing_id=?`).get(row.id));
-  return { id: row.id, title: row.title, place: row.place, type: row.type, price: row.price_cents / 100,
+  return { id: row.id, title: row.title, place: row.place, country: country || (category && category!=='Hébergement hors de France'?'FR':''), type: row.type, price: row.price_cents / 100,
     rating: review.count ? Number(review.rating).toFixed(2) : 'Nouveau', reviews: review.count,
     hostType,capacity,registration,professional,status:row.status, tag: '', img: row.image, images: JSON.parse(row.images_json), desc: row.description, owner: owner?.name || 'Hôte' };
 }
@@ -461,9 +464,11 @@ const guides = {
     ], action:'Explorer les séjours', target:'sejours'
   },
   '/devenir-hote': {
-    label:'Guide des hôtes', title:'Publier une location de vacances en France à 10 € par mois',
-    intro:'Propriétaires particuliers et professionnels, préparez votre annonce de location saisonnière gratuitement. La publication coûte 10 € par mois.',
+    label:'Guide des hôtes', title:'Publier une location de vacances en France ou à l’étranger',
+    intro:'En France ou à l’étranger, préparez gratuitement votre annonce. Publiez pour 10 € par mois, sans commission de la plateforme sur les réservations.',
     sections:[
+      ['Comment publier à l’étranger ?', 'Choisissez « Hébergement hors de France », puis le pays et la ville. Vérifiez les obligations locales et indiquez votre numéro d’enregistrement si nécessaire. Les annonces sont vérifiées avant publication.'],
+      ['Comment régler un séjour à l’étranger ?', 'Les tarifs sont en euros. Convenez avec l’hôte des modalités de paiement sur place. La carte est proposée si le compte Stripe Connect de l’hôte est éligible et activé. Votre banque peut appliquer des frais de change.'],
       ['Combien coûte la publication sans commission ?', 'Le forfait hôte de 10 € par mois reste dû même si vous ne recevez aucune réservation. <a href="/location-vacances-sans-commission">Comparer le forfait à une commission sur ma saison</a>.'],
       ['Préparer une saison','<a href="/outils-location-saisonniere">Calculer mes revenus, générer mon texte et télécharger un inventaire</a>. Ces outils sont gratuits et ne nécessitent pas de compte.'],
       ['Comment déposer votre annonce','Sur la <a href="/#hotes">page des propriétaires</a>, choisissez « Créer mon annonce » puis connectez-vous. Activez votre abonnement avant de soumettre votre annonce. Indiquez la commune, le type d’hébergement, votre statut et le nombre de voyageurs. L’équipe examine la déclaration avant publication. Un abonnement actif est nécessaire pour rendre le logement visible.'],
@@ -1288,13 +1293,17 @@ async function route(req, res) {
     const declaration=listingDeclaration(data);
 
     
-    const title = String(data.title || '').trim().slice(0, 100); const place = String(data.place || '').trim().slice(0, 120);
+    const title = String(data.title || '').trim().slice(0, 100); let place = String(data.place || '').trim().slice(0, 120);
     const type = String(data.type || ''); const description = String(data.description || '').trim().slice(0, 5000);
     const price = Number(data.price); const images = Array.isArray(data.images) ? data.images.slice(0,3) : [];
     if (title.length < 3 || place.length < 2 || !allowedTypes.has(type) || !Number.isFinite(price) || price < 1 || price > 10000 || description.length < 20) throw fail(400, 'Vérifiez le titre, le lieu, le type, le prix et la description.');
     for (let i=0;i<images.length;i++) images[i]=await checkedPhoto(images[i]);
     const id = randomBytes(12).toString('hex');
     const declared=JSON.parse(declaration);
+    if(declared.country!=='FR'){
+      const label=new Intl.DisplayNames(['fr'],{type:'region'}).of(declared.country);
+      if(!place.endsWith(', '+label))place+=', '+label;
+    }
     if(declared.category==='Meublé en France'&&await db.prepare("SELECT id FROM listings WHERE json_extract(declaration_json,'$.registration')=? AND status!='removed'").get(declared.registration))throw fail(409,'Ce numéro est déjà associé à une annonce. Contactez l’équipe pour une correction.');
     (await db.prepare(`INSERT INTO listings(id,owner_id,title,place,type,price_cents,description,image,images_json,created_at,status,declaration_json)
       VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?)`).run(id,s.id,title,place,type,Math.round(price*100),description,images[0]||'',JSON.stringify(images),nowIso(),declaration));
