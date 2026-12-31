@@ -86,6 +86,11 @@ await db.exec(`
     created_at TEXT NOT NULL, cancelled_at TEXT
   );
   CREATE INDEX IF NOT EXISTS booking_dates ON bookings(listing_id, starts_on, ends_on, status);
+  CREATE TABLE IF NOT EXISTS support_chat (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    staff INTEGER NOT NULL CHECK(staff IN (0,1)), body TEXT NOT NULL, created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS support_user_seq ON support_chat(user_id,seq);
   CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY, listing_id TEXT NOT NULL REFERENCES listings(id), guest_id TEXT NOT NULL REFERENCES users(id),
     owner_id TEXT NOT NULL REFERENCES users(id), sender_id TEXT NOT NULL REFERENCES users(id),
@@ -763,6 +768,19 @@ let checkingPassword=false;
 const adminKey=process.env.EB_ADMIN_KEY||'';
 const adminPages=['/',...Object.keys(guides)];
 const escapeCopy=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+async function supportThread(userId, before, message, staff) {
+  const who=await db.prepare("SELECT u.name FROM users u LEFT JOIN suspended s ON u.id=s.user_id WHERE u.id=? AND s.user_id IS NULL").get(userId);
+  if(!who)throw fail(404,'Compte indisponible.');
+  if(message!==undefined){
+    if(typeof message!=='string'||!message.trim()||message.length>4000)throw fail(400,'Saisissez entre 1 et 4 000 caractères.');
+    await db.prepare('INSERT INTO support_chat(user_id,staff,body,created_at) VALUES(?,?,?,?)').run(userId,staff?1:0,message.trim(),nowIso());
+    return {sent:true};
+  }
+  if(!Number.isSafeInteger(before)||before<0)throw fail(400,'Page invalide.');
+  const rows=await db.prepare('SELECT seq,staff,body,created_at FROM support_chat WHERE user_id=? AND (?=0 OR seq<?) ORDER BY seq DESC LIMIT 51').all(userId,before,before);
+  return {name:who.name,items:rows.slice(0,50).reverse(),older:rows.length>50};
+}
+
 async function adminRoute(req,res,path){
   res.setHeader('X-Robots-Tag','noindex, nofollow');
   res.setHeader('Cache-Control','no-store');
@@ -814,7 +832,11 @@ async function adminRoute(req,res,path){
     return ok({token});
   }
   if(path==='/admin/logout'){adminSessions.delete(session);return ok({});}
-  const {tab,id,action,title,intro,host,page}=await body(req);
+  const {tab,id,action,title,intro,host,page,before=0,message}=await body(req);
+  if(path==='/admin/support'){
+    if(typeof id!=='string'||!id)throw fail(400,'Compte requis.');
+    return ok(await supportThread(id,before,message,true));
+  }
   if(path==='/admin/save'){
     if(action==='copy'){
       const fields=[title,intro,host];
@@ -856,6 +878,7 @@ async function adminRoute(req,res,path){
   }
   if(tab==='photos')return ok(JSON.parse((await db.prepare("SELECT images_json FROM listings WHERE id=?").get(id))?.images_json||'[]'));
   const sql={
+    support:`SELECT u.id,u.name nom,u.email,CASE WHEN c.staff=1 THEN 'Assistance' ELSE 'Inscrit' END dernier_envoi,c.created_at date,substr(c.body,1,100) extrait FROM support_chat c JOIN users u ON u.id=c.user_id WHERE c.seq IN (SELECT MAX(seq) FROM support_chat GROUP BY user_id) ORDER BY c.seq DESC`,
     contact:'SELECT created_at réception,email,message FROM enquiries ORDER BY created_at DESC',
     users:`SELECT u.id,u.name nom,u.email,CASE WHEN u.paypal_merchant_id IS NOT NULL OR EXISTS(SELECT 1 FROM listings WHERE owner_id=u.id) OR EXISTS(SELECT 1 FROM subscriptions WHERE user_id=u.id) THEN 'Hôte' ELSE 'Voyageur' END profil, CASE WHEN s.user_id IS NULL THEN 'active' ELSE 'suspended' END status,u.created_at inscription FROM users u LEFT JOIN suspended s ON s.user_id=u.id ORDER BY u.created_at DESC`,
     listings:`SELECT l.id,l.title logement,l.place lieu,u.email propriétaire,l.price_cents tarif,l.status,l.description,json_extract(l.declaration_json,'$.hostType') loueur,json_extract(l.declaration_json,'$.professional') entreprise,json_extract(l.declaration_json,'$.category') catégorie,json_extract(l.declaration_json,'$.registration') numéro,json_extract(l.declaration_json,'$.residence') principale,json_extract(l.declaration_json,'$.quotas') plafonds,json_extract(l.declaration_json,'$.capacity') capacité,json_extract(l.declaration_json,'$.declaredAt') déclaration,json_array_length(l.images_json) photos FROM listings l JOIN users u ON u.id=l.owner_id ORDER BY (l.status='pending') DESC,l.created_at DESC`,
@@ -882,7 +905,7 @@ const adminHtml=`<!doctype html><html lang="fr"><meta charset="utf-8"><meta name
 <p>Utilisez au moins 15 caractères et un mot de passe unique.</p><button type="submit">Enregistrer et ouvrir le tableau de bord</button> <button type="button" id="skip">Continuer sans modifier</button></form>
 <section id="desk" hidden><nav></nav><h1 id="heading"></h1><div id="view"></div></section></main>
 <script nonce="NONCE_TOKEN">
-const $=s=>document.querySelector(s), view=$('#view'), msg=$('#msg'),tabs={stats:'Vue d’ensemble',users:'Comptes',listings:'Annonces',bookings:'Réservations',stripe:'Stripe',paypal:'PayPal',contact:'Contact',copy:'Contenus'};
+const $=s=>document.querySelector(s), view=$('#view'), msg=$('#msg'),tabs={stats:'Vue d’ensemble',support:'Messagerie',users:'Comptes',listings:'Annonces',bookings:'Réservations',stripe:'Stripe',paypal:'PayPal',contact:'Contact',copy:'Contenus'};
 let token='',tab='stats',page=0,serial=0,timer;
 function el(tag,parent,text){const n=document.createElement(tag);if(text!=null)n.textContent=text;parent.append(n);return n}
 function button(p,t,fn){const b=el('button',p,t);b.onclick=fn;return b}
@@ -917,6 +940,31 @@ async function save(data,question){
  if(question&&!confirm(question))return;
  try{const res=await api('save',data);await load(tab,page);msg.textContent=res.message}catch(e){error(e)}
 }
+async function chatWith(id,label,before=0){
+ const seq=++serial;
+ view.replaceChildren();msg.textContent='';$('#heading').textContent='Assistance · '+label;
+ button(view,'← Conversations',()=>load('support'));
+ try{
+ const d=await api('support',{id,before});
+ if(seq!==serial)return;
+ if(d.older)button(view,'Messages précédents',()=>chatWith(id,label,d.items[0].seq));
+ button(view,'Actualiser les derniers messages',()=>chatWith(id,label));
+ const list=el('div',view);list.style.cssText='max-height:45vh;overflow:auto;margin:16px 0';
+ if(!d.items.length)el('p',list,'Aucun message. Vous pouvez écrire à cet inscrit.');
+ for(const m of d.items){
+ const card=el('article',list);card.style.cssText='margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;background:'+(m.staff?'#def1ea':'white');
+ el('strong',card,(m.staff?'Assistance':d.name)+' · '+new Date(m.created_at).toLocaleString('fr-FR'));el('div',card,m.body)}
+ list.scrollTop=list.scrollHeight;
+ if(before)return;
+ const input=el('textarea',view);input.rows=4;input.maxLength=4000;input.placeholder='Votre réponse à '+label;
+ const send=button(view,'Envoyer en tant qu’assistance',async()=>{
+ if(!input.value.trim())return;
+ send.disabled=true;input.readOnly=true;
+ try{await api('support',{id,message:input.value});if(seq===serial)await chatWith(id,label)}
+ catch(e){if(seq===serial){msg.textContent=e.message;input.readOnly=false;send.disabled=false}}
+ });
+ }catch(e){if(seq===serial)msg.textContent=e.message}
+}
 function table(rows,actions=false){
  if(!rows.length){el('p',view,'Aucun élément à afficher.');return}
  const box=el('div',view);box.className='panel';const t=el('table',box),tr=el('tr',t);
@@ -932,6 +980,7 @@ function table(rows,actions=false){
  }
  if(!actions)continue;
  const td=el('td',row),act=(a,label,q)=>button(td,label,()=>save({action:a,id:r.id},q+' — '+(r.logement||r.email)+' ?'));
+ if(tab==='support'||(tab==='users'&&r.status==='active'))button(td,'Écrire',()=>chatWith(r.id,r.nom+' · '+r.email));
  if(tab==='users')r.status==='active'?act('suspend','Suspendre','Bloquer les connexions et masquer les annonces sans interrompre la facturation'):act('resume','Réactiver','Rétablir l’accès');
  if(tab==='listings'){if(r.status!=='active')act('active',r.status==='removed'?'Restaurer':'Valider','Je confirme avoir contrôlé les justificatifs, la commune, le numéro et les plafonds applicables. Publier');if(r.status==='active')act('hidden','Masquer','Masquer cette annonce');if(r.status!=='removed')act('removed','Retirer','Retirer cette annonce en conservant les réservations')}
  if(tab==='stripe'){if(/^sub_[a-zA-Z0-9]+$/.test(r.référence)){const a=el('a',td,'Ouvrir Stripe');a.href='https://dashboard.stripe.com/subscriptions/'+r.référence;a.target='_blank';a.rel='noopener noreferrer'}if(r.status==='active')act('cancel','Résilier','Demander à Stripe de résilier '+r.référence+' en fin de période payée')}
@@ -950,8 +999,8 @@ async function load(next,p=0){
  const f=el('form',view);el('p',f,'Accueil en français · Effacez un champ pour retrouver le texte initial.');
  for(const [k,label] of Object.entries({title:'Titre principal',intro:'Présentation',host:'Invitation aux propriétaires'})){const a=el('textarea',el('label',f,label));a.name=k;a.maxLength=k==='title'?90:350;a.rows=3;a.value=d[k]||''}
  el('button',f,'Publier sur le site').type='submit';f.onsubmit=e=>{e.preventDefault();save({action:'copy',...Object.fromEntries(new FormData(f))},'Publier ces textes sur la page d’accueil ?')};return}
- el('p',view,({contact:'Demandes reçues. Répondez à l’adresse indiquée depuis votre messagerie professionnelle.',users:'La suspension ne résilie pas un abonnement.',listings:'Une annonce validée nécessite un abonnement actif pour être visible.',stripe:'Abonnements synchronisés avec Stripe. Une résiliation en fin de période laisse l’accès actif jusqu’à échéance.',paypal:'Commandes, encaissements et remboursements enregistrés pour les réservations.',bookings:'Historique des séjours et état des réservations.'})[tab]);
- table(d.rows,['users','listings','stripe'].includes(tab));const bar=el('div',view);bar.className='bar';if(page)button(bar,'← Précédent',()=>load(tab,page-1));button(bar,'Actualiser',()=>load(tab,page));if(d.more)button(bar,'Suivant →',()=>load(tab,page+1))
+ el('p',view,({contact:'Demandes reçues. Répondez à l’adresse indiquée depuis votre messagerie professionnelle.',support:'Pour démarrer une conversation, choisissez Écrire dans Comptes. Les échanges privés ne sont pas inclus.',users:'La suspension ne résilie pas un abonnement.',listings:'Une annonce validée nécessite un abonnement actif pour être visible.',stripe:'Abonnements synchronisés avec Stripe. Une résiliation en fin de période laisse l’accès actif jusqu’à échéance.',paypal:'Commandes, encaissements et remboursements enregistrés pour les réservations.',bookings:'Historique des séjours et état des réservations.'})[tab]);
+ table(d.rows,['support','users','listings','stripe'].includes(tab));const bar=el('div',view);bar.className='bar';if(page)button(bar,'← Précédent',()=>load(tab,page-1));button(bar,'Actualiser',()=>load(tab,page));if(d.more)button(bar,'Suivant →',()=>load(tab,page+1))
  }catch(e){if(seq===serial){view.replaceChildren();error(e)}}
 }
 window.addEventListener('pagehide',reset)
@@ -1251,6 +1300,7 @@ async function route(req, res) {
       for(const row of listings){row.photos=JSON.parse(row.images_json);row.declaration=JSON.parse(row.declaration_json||'{}');delete row.images_json;delete row.declaration_json}
       return json(res,200,{date:nowIso(),compte:{nom:user.name,email:user.email,creation:user.created_at,conditions:user.terms_version},annonces:listings,
         sejours:await db.prepare("SELECT id,starts_on,ends_on,guests,total_cents,status,created_at,cancelled_at,refund_cents FROM bookings WHERE guest_id=? OR owner_id=?").all(actor.id,actor.id),
+        assistance:await all('SELECT staff,body,created_at FROM support_chat WHERE user_id=? ORDER BY seq'),
         messagesEnvoyes:await all('SELECT body,created_at FROM messages WHERE sender_id=?'),
         avis:await all('SELECT rating,body,created_at FROM reviews WHERE author_id=?'),
         confirmations:await all("SELECT kind AS evenement,datetime(created,'unixepoch') AS creation_utc,datetime(sent,'unixepoch') AS envoi_utc FROM mail_outbox WHERE user_id=? ORDER BY created DESC"),
@@ -1508,6 +1558,17 @@ async function route(req, res) {
       (await db.prepare("UPDATE bookings SET status='cancelled',refund_cents=0,cancelled_at=? WHERE id=?").run(nowIso(),b.id));
     }
     return json(res,200,{ok:true,refund:refund/100,percent:b.capture_id?Math.round(rate*100):0});
+  }
+  if(path==='/api/support/latest'&&req.method==='GET'){
+    const actor=await requireSession(req);
+    const last=await db.prepare('SELECT seq,staff FROM support_chat WHERE user_id=? ORDER BY seq DESC LIMIT 1').get(actor.id);
+    return json(res,200,{seq:last?.staff?last.seq:0});
+  }
+  if(path==='/api/support' && ['GET','POST'].includes(req.method)){
+    const actor=await requireSession(req);
+    if(req.method==='GET')return json(res,200,await supportThread(actor.id,Number(url.searchParams.get('before')||0),undefined,false));
+    const data=await body(req);
+    return json(res,200,await supportThread(actor.id,0,data?.message??'',false));
   }
   if (req.method === 'GET' && path === '/api/messages') {
     const s=await requireSession(req);

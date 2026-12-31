@@ -62,11 +62,27 @@ function toast(message) { const el = document.getElementById('toast'); el.textCo
 function modal(html, wide = false) { document.getElementById('modal').className = 'modal' + (wide ? ' wide' : ''); document.getElementById('modal').innerHTML = html; document.getElementById('modalBack').classList.add('show'); document.querySelectorAll('#modal input[type=date]').forEach(x => x.min = new Date().toISOString().slice(0, 10)); }
 let continueHost=false;
 function closeModal() { continueHost=false; document.getElementById('modalBack').classList.remove('show'); }
+function supportBadge(on) {
+  const button=document.getElementById('messagesBtn');
+  button.style.boxShadow=on?'0 0 0 2px #087970':'';
+  button.title=on?'Nouveau message de l’assistance':'';
+  document.getElementById('supportDot')?.remove();
+  if(on){const dot=document.createElement('span');dot.id='supportDot';dot.textContent=' ●';dot.setAttribute('aria-label',button.title);button.after(dot)}
+}
 function updateNav() {
+  supportBadge(false);
+  if(currentUser){
+    const uid=currentUser.id;
+    api('/api/support/latest').then(({seq})=>{
+      if(seq&&currentUser?.id===uid&&Number(sessionStorage.getItem('support-seen-'+uid)||0)<seq){
+        supportBadge(true);toast('Vous avez un message de l’assistance dans Messages.');
+      }
+    }).catch(()=>{});
+  }
   const account = document.getElementById('accountBtn'); account.textContent = currentUser ? 'Déconnexion' : 'Connexion'; account.onclick = currentUser ? logout : () => openAuth(false);
   ['messagesBtn', 'bookingsBtn'].forEach(id => document.getElementById(id).hidden = !currentUser);
 }
-async function logout() { try { await post('/api/auth/logout', {}); } catch {} currentUser = null; csrfToken = null; currentSubscription = 'inactive'; updateNav(); toast('Vous êtes déconnecté·e.'); }
+async function logout() { closeModal();document.getElementById('modal').replaceChildren();try { await post('/api/auth/logout', {}); } catch {} currentUser = null; csrfToken = null; currentSubscription = 'inactive'; updateNav(); toast('Vous êtes déconnecté·e.'); }
 function openAuth(register = false) {
   modal(`<button class="close" onclick="closeModal()">×</button><div class="eyebrow">Bienvenue chez Échappée belle</div><h2>Votre prochaine parenthèse.</h2><p class="hint">Un compte sécurisé pour retrouver vos séjours et échanger avec vos hôtes.</p><div class="tabs"><button class="tab ${register ? '' : 'active'}" id="loginTab" onclick="authMode(false)">Connexion</button><button class="tab ${register ? 'active' : ''}" id="registerTab" onclick="authMode(true)">Créer un compte</button></div><div id="authFields"></div>`);
   authMode(register);
@@ -282,9 +298,47 @@ async function submitListing(event) {
   } catch (error) { toast(error.message); if (error.code === 'SUBSCRIPTION_REQUIRED') showSubscription(); }
 }
 function messageHost(listingId) { if (!requireUser()) return; openMessages({ listingId, guestId: currentUser.id }); }
+async function openSupport(before=0,quote='') {
+  if(!requireUser())return;
+  const account=currentUser.id;
+  modal('<button class="close" onclick="closeModal()">×</button><div class="eyebrow">Échappée belle</div><h2>Assistance</h2><p class="hint">Seuls vous et l’administration du site voyez ce fil. Ne transmettez aucun mot de passe ni donnée bancaire. Les messages sont conservés dans votre espace.</p><div id="supportArea">Chargement…</div>',true);
+  const area=document.getElementById('supportArea');
+  try {
+    const d=await api('/api/support?before='+before);
+    if(!area.isConnected||currentUser?.id!==account)return;
+    if(!before&&d.items.length){
+      supportBadge(false);
+      try{sessionStorage.setItem('support-seen-'+account,String(d.items.at(-1).seq))}catch{}
+    }
+    area.innerHTML='<button class="textbutton" onclick="openMessages()">← Messagerie</button> · <button class="textbutton" onclick="openSupport()">Actualiser</button>'+
+      (d.older?' · <button class="textbutton" id="olderSupport">Messages précédents</button>':'')+
+      '<div class="msg-thread" style="max-height:38vh;overflow:auto" id="supportList"></div>';
+    if(d.older)area.querySelector('#olderSupport').onclick=()=>openSupport(d.items[0].seq);
+    const list=area.querySelector('#supportList');
+    if(!d.items.length)list.textContent='Écrivez votre premier message à l’administration.';
+    for(const entry of d.items){
+      const bubble=document.createElement('div');bubble.className=entry.staff?'bubble':'bubble mine';
+      bubble.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere';
+      bubble.textContent=(entry.staff?'Assistance Échappée belle':'Vous')+' · '+new Date(entry.created_at).toLocaleString()+'\n'+entry.body;
+      list.append(bubble);
+    }
+    list.scrollTop=list.scrollHeight;
+    if(before)return;
+    const field=document.createElement('textarea');field.rows=4;field.maxLength=4000;
+    field.placeholder='Votre message à l’assistance';field.value=quote;field.style.width='100%';
+    const send=document.createElement('button');send.className='solid';send.textContent='Envoyer à l’assistance';
+    area.append(field,send);
+    send.onclick=async()=>{
+      if(!field.value.trim())return;
+      send.disabled=true;field.readOnly=true;
+      try{await post('/api/support',{message:field.value});if(area.isConnected&&currentUser?.id===account)await openSupport()}
+      catch(e){toast(e.message);send.disabled=false;field.readOnly=false}
+    };
+  }catch(e){area.textContent=e.message}
+}
 async function openMessages(picked) {
   if (!requireUser()) return;
-  modal(`<button class="close" onclick="closeModal()">×</button><div class="eyebrow">Votre espace</div><h2>Messagerie</h2><p class="hint">Échangez au sujet de vos séjours avec vos hôtes et voyageurs.</p><div id="messagesContent" class="empty">Chargement…</div>`, true);
+  modal(`<button class="close" onclick="closeModal()">×</button><div class="eyebrow">Votre espace</div><h2>Messagerie</h2><p class="hint">Échangez au sujet de vos séjours avec vos hôtes et voyageurs.</p><button class="solid" onclick="openSupport()">Contacter l’assistance · Mes réponses</button><p class="hint">Pour partager un message avec l’administration, choisissez Transmettre, puis vérifiez le texte avant l’envoi.</p><div id="messagesContent" class="empty">Chargement…</div>`, true);
   try {
     const { messages } = await api('/api/messages');
     const threads = new Map(); for (const m of messages) { const key = `${m.listing_id}:${m.guest_id}`; if (!threads.has(key)) threads.set(key, []); threads.get(key).push(m); }
@@ -295,6 +349,17 @@ async function openMessages(picked) {
     const active = threads.get(selectedKey); const first = active[0]; const listingId = picked?.listingId || first.listing_id; const guestId = picked?.guestId || first.guest_id;
     const tabs=threads.size>1?`<div class="tabs">${[...threads.entries()].map(([key,items])=>{const message=items[0];const itemListing=listingCache.find(x=>x.id===(message?.listing_id||key.split(':')[0]));return `<button class="tab ${key===selectedKey?'active':''}" onclick="openMessages({listingId:'${esc(message?.listing_id||key.split(':')[0])}',guestId:'${esc(message?.guest_id||key.split(':')[1])}'})">${esc(itemListing?.title||message?.listing_title||'Conversation')}</button>`}).join('')}</div>`:'';
     content.className = ''; content.innerHTML = `${tabs}<div class="msg-thread" id="msgThread">${active.map(m => `<div data-message-id="${esc(m.id)}" class="bubble ${m.sender_id === currentUser.id ? 'mine' : ''}">${esc(m.body)}</div>`).join('')}</div><form class="msg-send" onsubmit="sendMessage(event,'${esc(listingId)}','${esc(guestId)}')"><input name="text" placeholder="Votre message…" maxlength="3000" required><button class="solid">Envoyer</button></form>`;
+    const tools=document.createElement('div');
+    tools.style.marginTop='12px';
+    const select=document.createElement('select');select.setAttribute('aria-label','Message à transmettre');
+    for(const [i,m] of active.entries())select.add(new Option((m.sender_id===currentUser.id?'Vous':'Autre participant')+' · '+m.body.slice(0,55),String(i)));
+    select.style.maxWidth='100%';
+    if(active.length){
+      select.selectedIndex=active.length-1;
+      const forward=document.createElement('button');forward.className='textbutton';forward.textContent='Transmettre à l’assistance…';
+      forward.onclick=()=>{const m=active[select.selectedIndex];openSupport(0,'Message transmis · '+(m.listing_title||'Séjour').slice(0,120)+' · '+new Date(m.created_at).toLocaleString()+'\n« '+m.body+' »\n\n')};
+      tools.append(select,forward);content.append(tools);
+    }
     const thread = document.getElementById('msgThread'); if (thread) thread.scrollTop = thread.scrollHeight;
   } catch (error) { const content = document.getElementById('messagesContent'); if (content) content.textContent = error.message; }
 }
