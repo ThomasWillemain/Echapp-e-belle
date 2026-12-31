@@ -1,4 +1,4 @@
-import {engine,legalLanguage} from './intl.mjs';
+import {legalLanguage} from './intl.mjs';
 import http from 'node:http';
 import { createHash, randomBytes, createHmac, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -1088,12 +1088,24 @@ function limitLogin(email) {
   return key;
 }
 
+let translationCheck;
 async function route(req, res) {
+  if(req.method==='POST'&&req.url==='/api/translation-check'){
+    translationCheck??=(async()=>{
+     try{
+      const {translateRows}=await import('./mt.mjs');
+      const [stay]=await translateRows([{id:'demo',values:['Maison de vacances','La maison est disponible pour deux voyageurs.']}],'zh',true);
+      const [message]=await translateRows([{id:'test',values:['Merci pour votre message.']}],'en',false);
+      return {stay:stay.values,message:message.values}
+     }catch{return {ok:false}}
+    })();
+    return json(res,200,await translationCheck);
+  }
   const url = new URL(req.url, BASE_URL);
   const path = url.pathname;
   res.setHeader('Referrer-Policy','no-referrer');
   res.setHeader('X-Content-Type-Options','nosniff');
-  if(path.startsWith('/local-mt/'))return engine(req,res,path);
+
   if(path.startsWith('/api/')||path==='/contact'||path==='/retractation'||path==='/confidentialite')res.setHeader('Cache-Control','no-store');
   if(/^\/illustrations\/[0-5]\.jpg$/.test(path)){
     const index=Number(path.split('/').pop()[0]);
@@ -1266,6 +1278,27 @@ async function route(req, res) {
     const session = await requireSession(req);
     (await db.prepare('DELETE FROM sessions WHERE token_hash=?').run(session.token_hash));
     return json(res, 200, { ok: true }, { 'Set-Cookie': cookie('', 0) });
+  }
+  if(req.method==='POST'&&path==='/api/translate'){
+    const {kind,ids,language}=await body(req)||{};
+    const target=language==='zh-Hans'?'zh':language;
+    if(!['listing','message'].includes(kind)||!Array.isArray(ids)||!ids.length||ids.length>8||ids.some(v=>typeof v!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(v))||!['fr','en','es','it','pt','ru','ar','de','zh'].includes(target))throw fail(400,'Paramètres invalides.');
+    const marks=ids.map(()=>'?').join(',');
+    let rows;
+    if(kind==='message'){
+      const session=await requireSession(req);
+      const results=await db.prepare('SELECT id, body FROM messages WHERE (guest_id=? OR owner_id=?) AND id IN ('+marks+')').all(session.id,session.id,...ids);
+      rows=results.map(r=>({id:r.id,values:[r.body]}));
+    }else{
+      const results=await db.prepare('SELECT id,title,description FROM (SELECT l.id,l.title,l.description '+publicListings+') WHERE id IN ('+marks+')').all(...ids);
+      rows=results.map(r=>({id:r.id,values:[r.title,r.description||'']}));
+    }
+    if(!rows.length)return json(res,200,{items:[]});
+    try{
+      const {translateRows}=await import('./mt.mjs');
+      const items=await translateRows(rows,target,kind==='listing');
+      return json(res,200,{items});
+    }catch{return json(res,503,{error:'Traduction momentanément indisponible.'})}
   }
   if (req.method === 'GET' && path === '/api/listings') {
     const rows = (await db.prepare(`SELECT l.* ${publicListings}`).all());

@@ -1191,7 +1191,7 @@ function applyLocale(){
  const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
  while(walker.nextNode()){
   const n=walker.currentNode;
-  if(!n.parentElement.closest('script,style,#langChoice,.bubble,[data-local-translation],.stay-title strong,#modal > img + .eyebrow + h2,#modal > img + .eyebrow + h2 + p + p + p')){
+  if(!n.parentElement.closest('script,style,#langChoice,.bubble,[data-local-translation],.stay-title strong,[data-detail-id],[data-listing-description]')){
    if(n.parentElement.tagName==='OPTION'&&!n.parentElement.hasAttribute('value'))n.parentElement.value=n.parentElement.textContent;
    change(n,'nodeValue');
   }
@@ -1202,129 +1202,78 @@ function applyLocale(){
 new MutationObserver(applyLocale).observe(document.body,{childList:true,subtree:true});
 applyLocale();
 
-// Private translations stay in this document and its local WASM worker.
+// The site translates existing records only. Browsers never receive a model.
 (()=>{
 const languages=['fr','en','es','it','pt','de','ru','ar','zh-Hans'];
-const labels=['Français','English','Español','Italiano','Português','Deutsch','Русский','العربية','简体中文'];
-const captions=[
- 'Traduire|Langue du texte|Traduction automatique sur cet appareil|Charger les modèles sur cet appareil (environ 40 à 90 Mo). Aucun texte envoyé au traducteur externe.|Afficher uniquement l’original|Traduction indisponible. Réessayer|Télécharger et traduire',
- 'Translate|Source language|Automatic translation on this device|Load local models (≈ 40–90 MB). No text is sent.|Show original only|Translation unavailable. Retry|Download and translate',
- 'Traducir|Idioma original|Traducción automática en este dispositivo|Cargar modelos locales (≈ 40–90 MB). No se envía texto.|Mostrar solo el original|Traducción no disponible. Reintentar|Descargar y traducir',
- 'Traduci|Lingua originale|Traduzione automatica su questo dispositivo|Scarica i modelli locali (≈ 40–90 MB). Nessun testo inviato.|Mostra solo originale|Traduzione non disponibile. Riprova|Scarica e traduci',
- 'Traduzir|Idioma original|Tradução automática neste dispositivo|Carregar modelos locais (≈ 40–90 MB). Nenhum texto enviado.|Mostrar só o original|Tradução indisponível. Tente novamente|Transferir e traduzir',
- 'Übersetzen|Ausgangssprache|Automatische Übersetzung auf diesem Gerät|Lokale Modelle laden (≈ 40–90 MB). Kein Text wird gesendet.|Nur Original anzeigen|Übersetzung nicht verfügbar. Erneut versuchen|Herunterladen und übersetzen',
- 'Перевести|Язык оригинала|Машинный перевод на этом устройстве|Загрузить локальные модели (≈ 40–90 МБ). Текст не отправляется.|Только оригинал|Перевод недоступен. Повторить|Скачать и перевести',
- 'ترجمة|اللغة الأصلية|ترجمة آلية على هذا الجهاز|تنزيل النماذج المحلية (حوالي ٤٠–٩٠ ميغابايت). لن يُرسل النص.|عرض الأصل فقط|الترجمة غير متاحة. إعادة المحاولة|تنزيل وترجمة',
- '翻译|原文语言|本机自动翻译|下载本地模型（约 40–90 MB）。不会发送原文。|仅显示原文|无法翻译，请重试|下载并翻译'
+const labels=[
+ 'Traduction automatique|Voir l’original|Voir la traduction|Traduction en cours…|Original affiché · réessayer',
+ 'Automatic translation|Show original|Show translation|Translating…|Original shown · retry',
+ 'Traducción automática|Ver original|Ver traducción|Traduciendo…|Texto original · reintentar',
+ 'Traduzione automatica|Mostra originale|Mostra traduzione|Traduzione in corso…|Testo originale · riprova',
+ 'Tradução automática|Ver original|Ver tradução|A traduzir…|Original apresentado · tentar de novo',
+ 'Automatische Übersetzung|Original anzeigen|Übersetzung anzeigen|Wird übersetzt…|Originaltext · erneut versuchen',
+ 'Автоматический перевод|Показать оригинал|Показать перевод|Переводим…|Оригинал · повторить',
+ 'ترجمة آلية|عرض الأصل|عرض الترجمة|جارٍ الترجمة…|النص الأصلي · إعادة المحاولة',
+ '自动翻译|查看原文|查看译文|翻译中…|已显示原文 · 重试'
 ].map(x=>x.split('|'));
-const code=l=>l==='zh-Hans'?'zh':l;
-const installed=new WeakMap();
-let current, busy=false;
-async function local(from,to,strings){
- const key=from+'-'+to;
- if(current?.key!==key){
-  current?.dispose();current=null;
-  const {BatchTranslator,TranslatorBacking}=await import('/local-mt/translator.js');
-  const loader=new Worker('/local-mt/pack.js');
-  const pending=new Map();
-  const catalog=new Promise((resolve,reject)=>{
-    loader.onerror=reject;
-    loader.onmessage=({data})=>{
-      if(Array.isArray(data))return resolve(data);
-      const task=pending.get(data.id);
-      if(task){pending.delete(data.id);data.bytes?task.resolve(data.bytes):task.reject(Error())}
-    };
+const installed=new WeakMap(),original=new WeakMap();
+let queue=[],running=false;
+function valid(job){return job.box.isConnected&&job.locale===document.documentElement.lang&&job.nodes.every(n=>n.isConnected)}
+function paint(job,row){
+ if(!valid(job))return;
+ const {box,nodes,copy,locale}=job;
+ box.replaceChildren();
+ const button=document.createElement('button');button.type='button';
+ button.style.cssText='font:inherit;border:0;background:none;color:inherit;padding:3px;text-decoration:underline;cursor:pointer';
+ if(!row||row.unavailable){
+  button.textContent=copy[4];button.onclick=()=>schedule(job);box.append(button);return;
+ }
+ const result=row.values;
+ if(!result.length||nodes.every((n,i)=>!result[i]||result[i]===original.get(n))){box.hidden=true;return}
+ const render=translated=>{
+  nodes.forEach((n,i)=>{
+   n.textContent=translated&&result[i]?result[i]:original.get(n);
+   n.dir=translated?(locale==='ar'?'rtl':'ltr'):'auto';
+   n.lang=translated?locale:row.source;
   });
-  class LocalModels extends TranslatorBacking{
-   loadModelRegistery(){return catalog}
-   fetch(url,id){return new Promise((resolve,reject)=>{pending.set(id,{resolve,reject});loader.postMessage(id)})}
-  }
-  const engine=new BatchTranslator({workers:1},new LocalModels({pivotLanguage:'en'}));
-  current={key,engine,dispose(){loader.terminate();engine.delete()}};
- }
- const results=[];
- for(const text of strings){
-  const parts=text.match(/[^.!?。！？\n]{1,420}[.!?。！？]*|[.!?。！？]+|\n+/gu)||[text];
-  const out=[];
-  for(const part of parts){
-   if(!part.trim()||!/[\p{L}]/u.test(part)){out.push(part);continue}
-   const r=await current.engine.translate({from,to,text:part.trim()});
-   if(!r.target.text.trim())throw Error();
-   out.push(r.target.text.trim());
-  }
-  results.push(out.join(' '));
- }
- return results;
-}
-function make(tag,text){
- const el=document.createElement(tag);if(text)el.textContent=text;return el;
-}
-function guess(text,target){
- if(/\p{Script=Han}/u.test(text))return 'zh-Hans';
- if(/\p{Script=Arabic}/u.test(text))return 'ar';
- if(/\p{Script=Cyrillic}/u.test(text))return 'ru';
- const words=text.toLowerCase().split(/[^\p{L}]+/u);
- const cues={fr:'bonjour merci pour une avec vous maison arrivée est les dans plage près de votre disponible',en:'hello thanks thank the house for is you and near with beach available',es:'hola gracias una casa con los las para playa cerca está llegada',it:'ciao grazie una casa con per gli spiaggia vicino della alla',pt:'olá obrigado obrigada uma casa com para praia perto chegada',de:'hallo danke das die der haus für am mit und ist strand'};
- let best=0,result=target==='fr'?'en':'fr';
- for(const [lang,terms] of Object.entries(cues)){
-  const score=words.filter(w=>w&&terms.split(' ').includes(w)).length;
-  if(score>best){best=score;result=lang}
- }
- return result;
-}
-function attach(node,nodes,locale){
- if(!node||!nodes.length)return;
- const prev=installed.get(node);
- if(prev?.locale===locale&&prev.box.isConnected)return;
- prev?.box.remove();
- const strings=nodes.map(n=>n.textContent);
- const i=languages.indexOf(locale),c=captions[i];
- const box=make('div'),action=make('button',c[0]),panel=make('div'),source=make('select'),run=make('button',c[0]),status=make('div'),output=make('div');
- box.dataset.localTranslation='';box.style.cssText='font:13px/1.5 system-ui;margin:6px 0;overflow-wrap:anywhere;white-space:normal';
- for(const b of [action,run]){
-   b.type='button';b.style.cssText='font:inherit;text-decoration:underline;background:none;border:0;padding:4px 0;color:inherit;cursor:pointer';
- }
- source.setAttribute('aria-label',c[1]);source.style.cssText='max-width:100%;font:inherit;padding:5px;color:#163c46;background:white;border-radius:6px';
- languages.forEach((v,j)=>source.add(new Option(labels[j],v)));
- source.value=guess(strings.join(' '),locale);
- panel.hidden=true;panel.style.cssText='padding:10px;border-radius:10px;background:#eff7f3;color:#123e40;text-align:start';
- status.setAttribute('role','status');output.dir=locale==='ar'?'rtl':'ltr';output.lang=locale;output.style.whiteSpace='pre-wrap';
- const label=make('label',c[1]+' ');label.append(source);
- panel.append(label,make('span',' → '+labels[i]),make('br'),run,status,output);
- box.append(action,panel);node.after(box);installed.set(node,{box,locale});
- let consent=false;
- function reset(){consent=false;status.textContent='';output.textContent='';run.textContent=c[0];run.disabled=false}
- source.onchange=reset;
- action.onclick=()=>{panel.hidden=!panel.hidden;action.textContent=panel.hidden?c[0]:c[4];if(panel.hidden)reset();else if(source.value!==locale)run.click()};
- run.onclick=async()=>{
-  if(busy){status.textContent=c[5];return}
-  const from=code(source.value),to=code(locale);
-  if(from===to){status.textContent=labels[i]+' = '+labels[i];output.textContent=strings.join('\n');return}
-  busy=true;run.disabled=source.disabled=true;status.textContent='…';output.textContent='';
-  try{
-   let result;
-   if(!consent&&globalThis.Translator){
-    try{
-     const pair={sourceLanguage:from,targetLanguage:to};
-     if(await Translator.availability(pair)==='available'){
-      const model=await Translator.create(pair);
-      try{result=[];for(const s of strings)result.push(await model.translate(s))}
-      finally{model.destroy()}
-     }
-    }catch{result=null}
-   }
-   if(!result){
-    if(!consent&&current?.key!==from+'-'+to){
-     status.textContent=c[3];run.textContent=c[6];consent=true;return;
-    }
-    let timer;
-    try{result=await Promise.race([local(from,to,strings),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error()),210000)})])}
-    finally{clearTimeout(timer)}
-   }
-   status.textContent=c[2];output.textContent=result.join('\n\n');run.textContent=c[0];
-  }catch{current?.dispose();current=null;status.textContent=c[5];run.textContent=c[0]}
-  finally{run.disabled=source.disabled=busy=false}
+  button.textContent=translated?copy[1]:copy[2];button.onclick=()=>render(!translated);
  };
+ box.append(copy[0]+' · ',button);render(true);
+}
+function schedule(job){
+ job.box.textContent=job.copy[3];job.box.hidden=false;queue.push(job);queueMicrotask(run);
+}
+async function run(){
+ if(running)return;
+ running=true;
+ try{
+  while(queue.length){
+   queue=queue.filter(valid);if(!queue.length)break;
+   const {kind,locale}=queue[0],items=[];
+   queue=queue.filter(j=>{if(items.length<8&&j.kind===kind&&j.locale===locale){items.push(j);return false}return true});
+   let result=[];
+   try{
+    const reply=await post('/api/translate',{kind,ids:[...new Set(items.map(j=>j.id))],language:locale});
+    result=reply.items||[];
+   }catch{}
+   for(const job of items)paint(job,result.find(r=>r.id===job.id));
+  }
+ }finally{running=false}
+}
+function attach(node,nodes,id,kind,locale){
+ if(!id||nodes.some(n=>!n))return;
+ const old=installed.get(node);
+ if(old?.locale===locale&&old.box.isConnected)return;
+ old?.box.remove();
+ for(const n of nodes){
+  if(!original.has(n))original.set(n,n.textContent);
+  else n.textContent=original.get(n);
+  n.dir='auto';n.removeAttribute('lang');
+ }
+ const box=document.createElement('div');box.dataset.localTranslation='';
+ box.style.cssText='font:12px/1.5 system-ui;margin:3px 0 7px;overflow-wrap:anywhere;white-space:normal';
+ const job={node,nodes,id,kind,locale,box,copy:labels[languages.indexOf(locale)]};
+ installed.set(node,job);node.after(box);schedule(job);
 }
 function sync(){
  const locale=document.documentElement.lang;
@@ -1333,10 +1282,14 @@ function sync(){
    const p=a.pathname;
    if(a.origin===location.origin&&/^\/(mentions-legales|cgu|confidentialite|retractation|fonctionnement|contact)$/.test(p)&&a.search!=='?lang='+locale)a.setAttribute('href',p+'?lang='+locale+a.hash);
  }
- for(const title of document.querySelectorAll('.stay-title strong'))attach(title.parentElement,[title],locale);
- const description=document.querySelector('#modal > img + .eyebrow + h2 + p + p + p');
- if(description)attach(description,[document.querySelector('#modal > img + .eyebrow + h2'),description],locale);
- for(const bubble of document.querySelectorAll('#msgThread > .bubble'))attach(bubble,[bubble],locale);
+ for(const title of document.querySelectorAll('.stay[data-listing-id] .stay-title strong')){
+  attach(title.parentElement,[title],title.closest('[data-listing-id]').dataset.listingId,'listing',locale);
+ }
+ const title=document.querySelector('#modal [data-detail-id]'),desc=document.querySelector('#modal [data-listing-description]');
+ if(title&&desc)attach(desc,[title,desc],title.dataset.detailId,'listing',locale);
+ for(const bubble of [...document.querySelectorAll('#msgThread > .bubble[data-message-id]')].reverse()){
+  attach(bubble,[bubble],bubble.dataset.messageId,'message',locale);
+ }
 }
 new MutationObserver(sync).observe(document.body,{childList:true,subtree:true});
 new MutationObserver(sync).observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
