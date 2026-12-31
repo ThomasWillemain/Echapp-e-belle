@@ -778,6 +778,10 @@ const added=[
 added.push(...[["Statut","Estado","Status"],["Inactif","Inativo","Inaktiv"],["Actif","Ativo","Aktiv"],["Stripe confirme le premier paiement avant activation.","A ativação ocorre após a confirmação do primeiro pagamento pelo Stripe.","Stripe bestätigt die erste Zahlung vor der Aktivierung."],["Au moins 12 caractères","Pelo menos 12 caracteres","Mindestens 12 Zeichen"],["Votre code","Palavra-passe","Passwort"],["Votre message…","A sua mensagem…","Ihre Nachricht…"],["Parlez de l’espace, du quartier, des petits plus…","Descreva o espaço, o bairro e as comodidades…","Beschreiben Sie die Unterkunft, die Umgebung und Extras…"],["Racontez ce qui vous a plu…","Conte-nos o que apreciou…","Was hat Ihnen gefallen?"],["« Le lagon au réveil, le petit-déjeuner sur la terrasse… une parenthèse dont on rêvait. »","« Acordar com vista para a lagoa, tomar o pequeno-almoço no terraço… uma pausa de sonho. »","„Morgens die Lagune, Frühstück auf der Terrasse… unsere Traumauszeit.“"],["« L’hôtel était superbe et la plage à deux pas. Nous reviendrons, c’est certain. »","« O hotel era magnífico e a praia ficava a dois passos. Voltaremos de certeza. »","„Das Hotel war wunderschön und der Strand ganz nah. Wir kommen bestimmt wieder.“"],["Camille · séjour à Bora Bora","Camille · estadia em Bora Bora","Camille · Aufenthalt auf Bora Bora"],["Thomas · séjour à Zanzibar","Thomas · estadia em Zanzibar","Thomas · Aufenthalt auf Sansibar"]]);
 const originals=new WeakMap();
 const mandarin = {
+  "Outils gratuits":"免费工具",
+  "Comparer les frais":"比较费用",
+  "Guide des séjours":"住宿指南",
+  "Guide des hôtes":"房东指南",
   "Connexion": "登录",
   "Déconnexion": "退出登录",
   "Mon espace": "个人中心",
@@ -1148,6 +1152,12 @@ const destinations=[
   "الأسعار باليورو. ادفع عند الوصول أو بالبطاقة عبر «رحلاتي» بعد التأكيد وقبل يوم الوصول إذا أتاح حساب المضيف في Stripe Connect ذلك."
  ]
 ];
+const zhAttributes = new Map([
+ ['Hôtel tropical avec piscine au bord de la mer','海滨热带酒店和泳池'],
+ ['Plage paradisiaque bordée de palmiers','棕榈树环绕的沙滩'],
+ ['Rechercher','搜索']
+]);
+const originalLabels=new WeakMap();
 function applyLocale(){
  const locale=localStorage.getItem('echappeebelle_locale')||'fr';
  document.documentElement.lang=locale;
@@ -1159,6 +1169,13 @@ function applyLocale(){
  if(locale==='zh-Hans'){
    map.clear();
    for(const [key,value] of Object.entries(mandarin))map.set(key,value);
+ }
+ for(const el of document.querySelectorAll('img[alt],button[aria-label]')){
+   const attr=el.tagName==='IMG'?'alt':'aria-label';
+   const source=originalLabels.get(el)||el.getAttribute(attr);
+   if(!zhAttributes.has(source))continue;
+   originalLabels.set(el,source);
+   el.setAttribute(attr,locale==='zh-Hans'?zhAttributes.get(source):source);
  }
  languageMenu.setAttribute('aria-label',locale==='zh-Hans'?'选择语言':'Choisir la langue');
  function change(n,key){
