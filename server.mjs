@@ -109,14 +109,7 @@ try { await db.exec('ALTER TABLE users ADD COLUMN paypal_merchant_id TEXT'); } c
 const hash = (value) => createHmac('sha256', SESSION_SECRET).update(value).digest('hex');
 const nowIso = () => new Date().toISOString();
 const money = (cents) => (cents / 100).toFixed(2);
-function trialRole(user){
- if(!user?.email)return '';
- const fingerprint=createHash('sha256').update(user.email.toLowerCase()).digest('hex');
- if(fingerprint==='48616613f83e672238b4fa0ba145e2415fe98a24c4a8cf56d20b3032396479c8')return 'host';
- if(fingerprint==='2bcb5f996f6186b6a67a6ca3d68a2b50f0de7161be065d3645abd3fc421695e9')return 'guest';
- return '';
-}
-const publicUser = (u) => ({ trial:trialRole(u), id: u.id, email: u.email, name: u.name });
+const publicUser = (u) => ({ id: u.id, email: u.email, name: u.name });
 const json = (res, status, value, headers = {}) => {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
   res.end(JSON.stringify(value));
@@ -855,7 +848,6 @@ async function adminRoute(req,res,path){
         await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
       }else await db.prepare('DELETE FROM suspended WHERE user_id=?').run(id);
     }else if(['active','hidden','removed'].includes(action)){
-      if(await db.prepare("SELECT id FROM listings WHERE id=? AND json_extract(declaration_json,'$.privateTrial')=1").get(id))throw fail(403,'Essai privé non publiable.');
       if(action==='active'){
         const row=await db.prepare('SELECT declaration_json FROM listings WHERE id=?').get(id);
         if(!row?.declaration_json)throw fail(409,'Déclaration de l’hôte manquante.');
@@ -1246,7 +1238,7 @@ async function route(req, res) {
   }
   if(req.method==='POST'&&path==='/api/card/stay'){
     const s=await requireSession(req),data=await body(req);
-    const b=await db.prepare("SELECT b.*,u.card_host,u.card_enabled FROM bookings b JOIN users u ON u.id=b.owner_id WHERE b.id=? AND b.guest_id=? AND b.status='confirmed' AND b.listing_id NOT IN (SELECT id FROM listings WHERE status='private_trial') AND b.capture_id IS NULL AND b.paypal_order_id IS NULL").get(String(data.id),s.id);
+    const b=await db.prepare("SELECT b.*,u.card_host,u.card_enabled FROM bookings b JOIN users u ON u.id=b.owner_id WHERE b.id=? AND b.guest_id=? AND b.status='confirmed' AND b.capture_id IS NULL AND b.paypal_order_id IS NULL").get(String(data.id),s.id);
     if(!b||data.cents!==b.total_cents)throw fail(409,'Vérifiez la réservation et son montant.');
     if(!b.pay_lock){
       if(data.stop||!connectReady||b.card_enabled!=='yes'||b.starts_on<=nowIso().slice(0,10)||!(await hostReady(b.card_host)))throw fail(409,'Paiement par carte indisponible.');
@@ -1349,9 +1341,6 @@ async function route(req, res) {
   }
   if (req.method === 'GET' && path === '/api/listings') {
     const rows = (await db.prepare(`SELECT l.* ${publicListings}`).all());
-    if(url.searchParams.get('trial')==='1'&&trialRole(await currentSession(req))){
-      rows.unshift(...await db.prepare("SELECT * FROM listings WHERE status='private_trial'").all());
-    }
     return json(res, 200, { listings: await Promise.all(rows.map(listingRow)) });
   }
   async function expireRequests(){
@@ -1365,8 +1354,8 @@ async function route(req, res) {
     if(!candidate)throw fail(409,'Demande indisponible ou expirée.');
     const limits=checkNights(candidate,candidate.starts_on,candidate.ends_on,String(data.id));
     const result=await db.prepare(`UPDATE bookings SET status='confirmed' WHERE id=? AND owner_id=? AND status='pending' AND paypal_order_id IS NULL
-      AND listing_id IN (SELECT id FROM listings WHERE (status='active' OR (status='private_trial' AND ?=1)) AND owner_id NOT IN (SELECT user_id FROM suspended))
-      AND owner_id IN (SELECT user_id FROM subscriptions WHERE status='active')${limits.sql}`).run(String(data.id),session.id,trialRole(session)==='host'?1:0,...limits.args);
+      AND listing_id IN (SELECT id FROM listings WHERE status='active' AND owner_id NOT IN (SELECT user_id FROM suspended))
+      AND owner_id IN (SELECT user_id FROM subscriptions WHERE status='active')${limits.sql}`).run(String(data.id),session.id,...limits.args);
     if(!result.changes)throw fail(409,'Demande indisponible ou expirée.');
     return json(res,200,{ok:true});
   }
@@ -1393,9 +1382,7 @@ async function route(req, res) {
   if (req.method === 'POST' && path === '/api/listings') {
     const s = await requireSession(req); const data = await body(req);
     if (await subscriptionStatus(s.id) !== 'active') throw fail(402, 'Un abonnement propriétaire actif est nécessaire pour publier un logement.', 'SUBSCRIPTION_REQUIRED');
-    const privateTrial=data.privateTrial===true;
-    if(privateTrial&&trialRole(s)!=='host')throw fail(403,'Essai privé uniquement.');
-    const declaration=privateTrial?JSON.stringify({category:'Essai privé',hostType:'Test',capacity:2,country:'FR',privateTrial:true}):listingDeclaration(data);
+    const declaration=listingDeclaration(data);
 
     
     const title = String(data.title || '').trim().slice(0, 100); let place = String(data.place || '').trim().slice(0, 120);
@@ -1411,21 +1398,15 @@ async function route(req, res) {
     }
     if(declared.category==='Meublé en France'&&await db.prepare("SELECT id FROM listings WHERE json_extract(declaration_json,'$.registration')=? AND status!='removed'").get(declared.registration))throw fail(409,'Ce numéro est déjà associé à une annonce. Contactez l’équipe pour une correction.');
     (await db.prepare(`INSERT INTO listings(id,owner_id,title,place,type,price_cents,description,image,images_json,created_at,status,declaration_json)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(id,s.id,title,place,type,Math.round(price*100),description,images[0]||'',JSON.stringify(images),nowIso(),privateTrial?'private_trial':'pending',declaration));
+      VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?)`).run(id,s.id,title,place,type,Math.round(price*100),description,images[0]||'',JSON.stringify(images),nowIso(),declaration));
 
-    if(!privateTrial)await db.prepare('UPDATE listings SET paypal_merchant_id=(SELECT paypal_merchant_id FROM users WHERE id=?) WHERE id=?').run(s.id,id);
+    await db.prepare('UPDATE listings SET paypal_merchant_id=(SELECT paypal_merchant_id FROM users WHERE id=?) WHERE id=?').run(s.id,id);
     return json(res, 201, { listing: await listingRow((await db.prepare('SELECT * FROM listings WHERE id=?').get(id))) });
   }
   if (req.method === 'POST' && path === '/api/subscriptions') {
     const s = await requireSession(req);
     if (await subscriptionStatus(s.id) === 'active') return json(res,200,{active:true});
     return subscribe(s,res);
-  }
-  if(req.method==='POST'&&path==='/api/trial/close'){
-    const actor=await requireSession(req);
-    if(trialRole(actor)!=='host')throw fail(403,'Essai privé uniquement.');
-    const r=await db.prepare("UPDATE listings SET status='removed',declaration_json=NULL WHERE owner_id=? AND status='private_trial' AND NOT EXISTS (SELECT 1 FROM bookings WHERE listing_id=listings.id AND status IN ('pending','confirmed'))").run(actor.id);
-    return json(res,200,{closed:r.changes});
   }
   if(req.method==='POST'&&path==='/api/listings/annual'){
     const session=await requireSession(req),data=await body(req);
@@ -1452,8 +1433,8 @@ async function route(req, res) {
 
   if (req.method === 'POST' && path === '/api/bookings') {
     const s = await requireSession(req); const data = await body(req);
-    const listing = (await db.prepare(`SELECT l.* FROM listings l WHERE l.id=? AND (l.status='active' OR (l.status='private_trial' AND ?=1)) AND l.declaration_json IS NOT NULL AND l.owner_id NOT IN (SELECT user_id FROM suspended) AND
-      (SELECT status FROM subscriptions WHERE user_id=l.owner_id ORDER BY (status='active') DESC, updated_at DESC LIMIT 1)='active'`).get(String(data.listingId || ''),trialRole(s)==='guest'?1:0));
+    const listing = (await db.prepare(`SELECT l.* FROM listings l WHERE l.id=? AND l.status='active' AND l.declaration_json IS NOT NULL AND l.owner_id NOT IN (SELECT user_id FROM suspended) AND
+      (SELECT status FROM subscriptions WHERE user_id=l.owner_id ORDER BY (status='active') DESC, updated_at DESC LIMIT 1)='active'`).get(String(data.listingId || '')));
     if (!listing) throw fail(404, 'Ce logement n’est plus disponible.');
     if (listing.owner_id === s.id) throw fail(400, 'Vous ne pouvez pas réserver votre propre logement.');
     if(data.direct!==true)throw fail(400,'Actualisez la page pour demander un séjour avec règlement à l’arrivée.');
@@ -1508,7 +1489,7 @@ async function route(req, res) {
   }
   if(req.method==='POST'&&path==='/api/paypal/order'){
     const actor=await requireSession(req),data=await body(req);
-    const b=await db.prepare("SELECT b.*,l.paypal_merchant_id FROM bookings b JOIN listings l ON b.listing_id=l.id WHERE b.id=? AND b.guest_id=? AND b.status='confirmed' AND b.listing_id NOT IN (SELECT id FROM listings WHERE status='private_trial') AND b.capture_id IS NULL AND b.pay_lock IS NULL AND b.starts_on>? AND l.owner_id NOT IN (SELECT user_id FROM suspended)").get(String(data.id),actor.id,nowIso().slice(0,10));
+    const b=await db.prepare("SELECT b.*,l.paypal_merchant_id FROM bookings b JOIN listings l ON b.listing_id=l.id WHERE b.id=? AND b.guest_id=? AND b.status='confirmed' AND b.capture_id IS NULL AND b.pay_lock IS NULL AND b.starts_on>? AND l.owner_id NOT IN (SELECT user_id FROM suspended)").get(String(data.id),actor.id,nowIso().slice(0,10));
     if(!b?.paypal_merchant_id||data.cents!==b.total_cents)throw fail(409,'Vérifiez la réservation et son montant.');
     const seller=b.paypal_merchant_id;
     const order=await paypalApi('/v2/checkout/orders','POST',{
@@ -1597,7 +1578,7 @@ async function route(req, res) {
     return json(res,200,{messages:rows});
   }
   if (req.method === 'POST' && path === '/api/messages') {
-    const s=await requireSession(req);const data=await body(req);const listing=(await db.prepare("SELECT * FROM listings WHERE id=? AND (status='active' OR (status='private_trial' AND ?=1))").get(String(data.listingId||''),trialRole(s)?1:0));
+    const s=await requireSession(req);const data=await body(req);const listing=(await db.prepare("SELECT * FROM listings WHERE id=? AND status='active'").get(String(data.listingId||'')));
     if(!listing)throw fail(404,'Logement introuvable.');
     const ownerSide=s.id===listing.owner_id;const guestId=ownerSide?String(data.guestId||''):s.id;
     if(guestId===listing.owner_id)throw fail(400,'Une conversation doit réunir un voyageur et son hôte.');

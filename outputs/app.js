@@ -82,7 +82,7 @@ function updateNav() {
   const account = document.getElementById('accountBtn'); account.textContent = currentUser ? 'Déconnexion' : 'Connexion'; account.onclick = currentUser ? logout : () => openAuth(false);
   ['messagesBtn', 'bookingsBtn'].forEach(id => document.getElementById(id).hidden = !currentUser);
 }
-async function logout() { listingCache=listingCache.filter(row=>row.status!=="private_trial");render(); closeModal();document.getElementById('modal').replaceChildren();try { await post('/api/auth/logout', {}); } catch {} currentUser = null; csrfToken = null; currentSubscription = 'inactive'; updateNav(); toast('Vous êtes déconnecté·e.'); }
+async function logout() { closeModal();document.getElementById('modal').replaceChildren();try { await post('/api/auth/logout', {}); } catch {} currentUser = null; csrfToken = null; currentSubscription = 'inactive'; updateNav(); toast('Vous êtes déconnecté·e.'); }
 function openAuth(register = false) {
   modal(`<button class="close" onclick="closeModal()">×</button><div class="eyebrow">Bienvenue chez Échappée belle</div><h2>Votre prochaine parenthèse.</h2><p class="hint">Un compte sécurisé pour retrouver vos séjours et échanger avec vos hôtes.</p><div class="tabs"><button class="tab ${register ? '' : 'active'}" id="loginTab" onclick="authMode(false)">Connexion</button><button class="tab ${register ? 'active' : ''}" id="registerTab" onclick="authMode(true)">Créer un compte</button></div><div id="authFields"></div>`);
   authMode(register);
@@ -99,7 +99,7 @@ async function authSubmit(event, register) {
   catch (error) { toast(error.message); }
 }
 function requireUser() { if (currentUser) return true; openAuth(); toast('Connectez-vous pour continuer.'); return false; }
-async function refreshListings() { try { listingCache = (await api(currentUser?.trial?'/api/listings?trial=1':'/api/listings')).listings; render(); } catch (error) { toast(error.message); } }
+async function refreshListings() { try { listingCache = (await api('/api/listings')).listings; render(); } catch (error) { toast(error.message); } }
 function openStay(id) {
   const s = stays().find(x => x.id === id); if (!s) return;
   const photos = Array.isArray(s.images) && s.images.length ? s.images : [s.img];
@@ -279,18 +279,7 @@ function cardCountryGuide(){
  const labels='AE AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GI GR HK HR HU IE IN IT JP LI LT LU LV MT MX MY NL NO NZ PL PT RO SE SG SI SK TH US'.split(' ').map(c=>regionLabel(c,lang)).sort((a,b)=>a.localeCompare(b,lang));
  return '<details class="notice" dir="auto"><summary style="cursor:pointer">'+esc(title)+' ('+labels.length+')</summary><p>'+esc(note)+'</p><p>'+esc(labels.join(lang==='ar'?'، ':', '))+'</p></details>';
 }
-async function privateStay(close){
-  try{
-    if(close){const r=await post('/api/trial/close',{});if(!r.closed)throw Error('Vérifier la réservation.')}
-    else await post('/api/listings',{privateTrial:true,title:'Essai privé EB31 · Gîte fictif',place:'Ville de démonstration',price:100,type:'Campagne',description:'Simulation privée. Deux voyageurs. Règlement sur place fictif uniquement. Aucun paiement réel.',images:[]});
-    closeModal();await refreshListings();toast(close?'Essai retiré':'Essai privé publié');
-  }catch(e){toast(e.message)}
-}
 function openHost() {
-  if(currentUser?.trial==='host'&&currentSubscription==='active'){
-    const exists=listingCache.some(l=>l.status==='private_trial');
-    modal('<button class="close" onclick="closeModal()">×</button><h2>Essai privé EB31 · Gîte fictif</h2><p>Ville de démonstration · Campagne · 100 € par nuit · 2 voyageurs. Simulation privée sans paiement réel, réservée aux deux comptes de test.</p><button class="solid" onclick="this.disabled=true;privateStay('+exists+')">'+(exists?'Retirer l’annonce privée':'Publier pour les deux comptes tests')+'</button>');return;
-  }
   if(!currentUser){continueHost=true;openAuth();return;}
   if(currentSubscription!=='active'){
     modal(`<button class="close" onclick="closeModal()">×</button><h2>Publier mon logement</h2><p>Préparez gratuitement votre texte avant de souscrire. Pour transmettre votre annonce à l’équipe, un abonnement actif de 10 € par mois est nécessaire.</p><p>Renouvellement automatique, résiliation en ligne en fin de période payée. La validation de votre annonce reste nécessaire.</p>${cardCountryGuide()}<button class="solid full" onclick="showSubscription()">Voir l’abonnement à 10 € / mois</button><p><a href="/devenir-hote#draft">Rédiger mon texte gratuitement</a></p>`);return;
