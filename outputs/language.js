@@ -1329,9 +1329,9 @@ function attach(node,nodes,locale){
 function sync(){
  const locale=document.documentElement.lang;
  if(!languages.includes(locale))return;
- for(const a of document.querySelectorAll('a[href^="/"]')){
+ for(const a of document.querySelectorAll('a[href]')){
    const p=a.pathname;
-   if(a.origin===location.origin&&/^\/(mentions-legales|cgu|confidentialite|retractation|fonctionnement|contact)$/.test(p)&&a.search!=='?lang='+locale)a.search='?lang='+locale;
+   if(a.origin===location.origin&&/^\/(mentions-legales|cgu|confidentialite|retractation|fonctionnement|contact)$/.test(p)&&a.search!=='?lang='+locale)a.setAttribute('href',p+'?lang='+locale+a.hash);
  }
  for(const title of document.querySelectorAll('.stay-title strong'))attach(title.parentElement,[title],locale);
  const description=document.querySelector('#modal > img + .eyebrow + h2 + p + p + p');
