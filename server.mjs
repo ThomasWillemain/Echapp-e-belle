@@ -1,3 +1,4 @@
+import {engine,legalLanguage} from './intl.mjs';
 import http from 'node:http';
 import { createHash, randomBytes, createHmac, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -1092,6 +1093,7 @@ async function route(req, res) {
   const path = url.pathname;
   res.setHeader('Referrer-Policy','no-referrer');
   res.setHeader('X-Content-Type-Options','nosniff');
+  if(path.startsWith('/local-mt/'))return engine(req,res,path);
   if(path.startsWith('/api/')||path==='/contact'||path==='/retractation'||path==='/confidentialite')res.setHeader('Cache-Control','no-store');
   if(/^\/illustrations\/[0-5]\.jpg$/.test(path)){
     const index=Number(path.split('/').pop()[0]);
@@ -1135,7 +1137,7 @@ async function route(req, res) {
   if((Object.hasOwn(legalPages,path)||path==='/contact/merci')&&['GET','HEAD'].includes(req.method)){
     const page=legalPages[path]||{title:'Demande enregistrée',intro:'Votre message est disponible dans l’espace de gestion de Prenium Studio.',sections:[],target:'accueil',action:'Retour à l’accueil'};
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",'X-Robots-Tag':'noindex, follow'});
-    return res.end(guidePage(page,origin+path));
+    return res.end(await legalLanguage(guidePage(page,origin+path),url.searchParams.get('lang')));
   }
   if(path.endsWith('/')&&Object.hasOwn(guides,path.slice(0,-1))){res.writeHead(301,{Location:path.slice(0,-1)});return res.end()}
   if(Object.hasOwn(guides,path) && ['GET','HEAD'].includes(req.method)){
