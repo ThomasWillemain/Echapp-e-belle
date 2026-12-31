@@ -108,7 +108,7 @@ async function translateBatch(rows,to,isPublic){
      publicResults.set(key,item)
     }
    }
-  }catch{for(const r of group)r.item.unavailable=true}
+  }catch(e){for(const r of group){r.item.unavailable=true;if(r.item.id==='demo'||r.item.id==='test')r.item.reason=['capacity','worker','asset','integrity','translation'].includes(e.message)?e.message:'other'}}
  }
  return output;
 }
