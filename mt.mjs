@@ -1,44 +1,37 @@
 import fs from 'node:fs/promises';
 import {fork} from 'node:child_process';
-import {createHash,randomUUID} from 'node:crypto';
+import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {pipeline} from 'node:stream/promises';
-import {createWriteStream,createReadStream} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 const catalog=JSON.parse(await fs.readFile(new URL('./registry.json',import.meta.url),'utf8'));
 const cache=await fs.mkdtemp(join(tmpdir(),'eb-translation-'));
 const root='https://cdn.jsdelivr.net/npm/';
 // TinyLD (MIT) and Mozilla Bergamot (MPL-2.0), pinned public releases.
 // Only static dependencies are downloaded. Neither texts nor user identifiers are sent.
-import {createZstdDecompress} from 'node:zlib';
 const assets={
  'detect.mjs':[root+'tinyld@1.3.4/dist/tinyld.normal.node.mjs','267f9431c86ce0cc5481b528365eec166c7f32b5188de5da57114da461827270'],
  'lib.cjs':['https://raw.githubusercontent.com/mozilla-firefox/firefox/48d55cf7ec80093903e2ef7f58b61a84a22ef716/toolkit/components/translations/bergamot-translator/bergamot-translator.js','faff1ef6285b0d26f01787776fd49299dfb756ecb9688aa990c250e66797b47d'],
  'moz.wasm':['https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-wasm-v2/a76f9efe-b185-4a7f-9c3b-5f5d216d12e6.zst','f38ef807636a7c994afedaab7ff8ffe0d590d21897f05139f747b80fd7bbe926']
 };
 const files=new Map();
-async function download(id,url,expected){
- const filename=join(cache,id),tmp=filename+randomUUID();
- try{
-  const res=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(60000)});
-  if(!res.ok)throw Error('asset');
-  await pipeline(res.body,...(id==="moz.wasm"?[createZstdDecompress()]:[]),createWriteStream(tmp,{flags:'wx',mode:0o600}));
-  const h=createHash('sha256');for await(const part of createReadStream(tmp))h.update(part);
-  if(h.digest('hex')!==expected)throw Error('integrity');
-  if(id==='lib.cjs')await fs.appendFile(tmp,'\nexports.loadBergamot=loadBergamot;\n');
-  await fs.rename(tmp,filename);
-  return filename;
- }finally{await fs.rm(tmp,{force:true})}
-}
-function asset(id,...args){
- if(!files.has(id))files.set(id,download(id,...args).catch(e=>{files.delete(id);throw e}));
- return files.get(id)
+async function ensure(list){
+ const needed=list.filter(([id])=>!files.has(id));
+ if(!needed.length)return;
+ await new Promise((ok,fail)=>{
+   const child=fork(new URL('./translation-assets.mjs',import.meta.url),[],{env:{},execArgv:[],stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});
+   const timer=setTimeout(()=>child.kill('SIGKILL'),75000);
+   child.once('error',()=>{clearTimeout(timer);fail(Error('asset'))});
+   child.once('close',code=>{clearTimeout(timer);if(code===0)ok();else fail(Error('asset'))});
+   child.send({cache,assets:needed});
+ });
+ for(const [id] of needed)files.set(id,join(cache,id))
 }
 async function phase(from,to,strings){
  const parts=catalog[from+to];if(!parts)throw Error('pair');
  const data={};
- await Promise.all(Object.entries(parts).map(async([k,v])=>{data[k]=await asset(v.expectedSha256Hash,v.name,v.expectedSha256Hash)}));
+ await ensure(Object.values(parts).map(v=>[v.expectedSha256Hash,v.name,v.expectedSha256Hash]));
+ for(const [k,v] of Object.entries(parts))data[k]=files.get(v.expectedSha256Hash);
  const ceiling=from==='zh'||to==='zh'?154:236;
  if(process.memoryUsage.rss()>ceiling*1024*1024)throw Error('capacity');
  return new Promise((ok,fail)=>{
@@ -56,7 +49,7 @@ async function phase(from,to,strings){
  });
 }
 export async function prepare(){
- await Promise.all(Object.entries(assets).map(([k,v])=>asset(k,...v)));
+ await ensure(Object.entries(assets).map(([k,v])=>[k,...v]));
  return import(pathToFileURL(join(cache,'detect.mjs')).href);
 }
 export async function convert(from,to,texts){
@@ -108,7 +101,7 @@ async function translateBatch(rows,to,isPublic){
      publicResults.set(key,item)
     }
    }
-  }catch(e){for(const r of group){r.item.unavailable=true;if(r.item.id==='demo'||r.item.id==='test')r.item.reason=['capacity','worker','asset','integrity','translation'].includes(e.message)?e.message:'other'}}
+  }catch{for(const r of group)r.item.unavailable=true}
  }
  return output;
 }
