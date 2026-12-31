@@ -1,3 +1,4 @@
+import { createReadStream } from 'node:fs';
 import {legalLanguage} from './intl.mjs';
 import http from 'node:http';
 import { createHash, randomBytes, createHmac, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
@@ -1571,6 +1572,25 @@ async function createSession(res,userId,user) {
 
 async function serveStatic(req,res,path) {
   if(!['GET','HEAD'].includes(req.method))return json(res,404,{error:'Route introuvable.'});
+  if(path==='/echappee-belle.mp4'){
+    const file=resolve(PUBLIC_DIR,'echappee-belle.mp4');
+    const {size}=await stat(file);
+    const headers={'Content-Type':'video/mp4','Accept-Ranges':'bytes','Cache-Control':'public, max-age=86400'};
+    const range=req.method==='GET' && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range||'');
+    let start=0,end=size-1;
+    if(range){
+      start=range[1]?Number(range[1]):Math.max(0,size-Number(range[2]));
+      if(range[1] && range[2])end=Math.min(end,Number(range[2]));
+      if(start>end){res.writeHead(416,{'Content-Range':'bytes */'+size});return res.end();}
+      headers['Content-Range']='bytes '+start+'-'+end+'/'+size;
+    }
+    res.writeHead(range?206:200,{...headers,'Content-Length':end-start+1});
+    if(req.method==='HEAD')return res.end();
+    const stream=createReadStream(file,{start,end});
+    res.once('close',()=>stream.destroy());
+    stream.on('error',()=>res.destroy()).pipe(res);
+    return;
+  }
   const requested=path==='/'?'/index.html':path;
   const file=resolve(PUBLIC_DIR,`.${decodeURIComponent(requested)}`);
   if(file!==PUBLIC_DIR&&!file.startsWith(`${PUBLIC_DIR}${sep}`))return json(res,400,{error:'Adresse invalide.'});
