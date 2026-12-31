@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import {Worker} from 'node:worker_threads';
+import {fork} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -39,17 +39,21 @@ async function phase(from,to,strings){
  const parts=catalog[from+to];if(!parts)throw Error('pair');
  const data={};
  await Promise.all(Object.entries(parts).map(async([k,v])=>{data[k]=await asset(v.expectedSha256Hash,v.name,v.expectedSha256Hash)}));
- if(process.memoryUsage.rss()>156*1024*1024)throw Error('capacity');
- const w=new Worker(new URL('./translation-worker.mjs',import.meta.url),{workerData:{from,to,data,strings,lib:join(cache,'lib.cjs'),wasm:join(cache,'moz.wasm')},stdout:true,stderr:true});
- w.stdout.resume();w.stderr.resume();
- let timer;
- try{
-  return await new Promise((ok,fail)=>{
-   const stop=()=>fail(Error('translation'));
-   timer=setTimeout(stop,40000);
-   w.once('message',ok);w.once('error',stop);w.once('exit',stop);
-  })
- }finally{clearTimeout(timer);await w.terminate()}
+ const ceiling=from==='zh'||to==='zh'?154:236;
+ if(process.memoryUsage.rss()>ceiling*1024*1024)throw Error('capacity');
+ return new Promise((ok,fail)=>{
+   const child=fork(new URL('./translation-worker.mjs',import.meta.url),[],{env:{},execArgv:[],stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});
+   const timer=setTimeout(()=>child.kill('SIGKILL'),65000);
+   let result;
+   child.once('message',answer=>{result=answer});
+   child.once('error',()=>{child.kill();clearTimeout(timer);fail(Error('worker'))});
+   child.once('close',code=>{
+     clearTimeout(timer);
+     if(code===0&&Array.isArray(result)&&result.length===strings.length)ok(result);
+     else fail(Error('translation'))
+   });
+   child.send({from,to,data,strings,lib:join(cache,'lib.cjs'),wasm:join(cache,'moz.wasm')});
+ });
 }
 export async function prepare(){
  await Promise.all(Object.entries(assets).map(([k,v])=>asset(k,...v)));

@@ -1,4 +1,4 @@
-import {workerData,parentPort} from 'node:worker_threads';
+const workerData=await new Promise(ok=>process.once('message',ok));
 import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
 const {data,from,to,strings,lib,wasm}=workerData;
@@ -23,4 +23,4 @@ function translate(chunk){
  if(!text)throw Error();
  return text;
 }
-parentPort.postMessage(strings.map(s=>(s.match(/[^.!?。！？\n]{1,360}[.!?。！？]*|[.!?。！？]+|\n+/gu)||[s]).map(part=>/\p{L}/u.test(part)?translate(part.trim()):part).join(' ')));
+process.send(strings.map(s=>(s.match(/[^.!?。！？\n]{1,360}[.!?。！？]*|[.!?。！？]+|\n+/gu)||[s]).map(part=>/\p{L}/u.test(part)?translate(part.trim()):part).join(' ')),()=>process.exit(0));
