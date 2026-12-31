@@ -1088,19 +1088,7 @@ function limitLogin(email) {
   return key;
 }
 
-let translationCheck;
 async function route(req, res) {
-  if(req.method==='POST'&&req.url==='/api/translation-check-v3'){
-    translationCheck??=(async()=>{
-     try{
-      const {translateRows}=await import('./mt.mjs');
-      const [stay]=await translateRows([{id:'demo',values:['Maison de vacances','La maison est disponible pour deux voyageurs.']}],'zh',true);
-      const [message]=await translateRows([{id:'test',values:['Merci pour votre message.']}],'en',false);
-      return {stay,message,mem:Math.round(process.memoryUsage.rss()/1048576)}
-     }catch{return {ok:false}}
-    })();
-    return json(res,200,await translationCheck);
-  }
   const url = new URL(req.url, BASE_URL);
   const path = url.pathname;
   res.setHeader('Referrer-Policy','no-referrer');
