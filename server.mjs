@@ -415,14 +415,18 @@ async function subscribe(s,res){
   url.searchParams.set('client_reference_id',ref);
   return json(res,200,{approvalUrl:url.href});
 }
-async function stripeHook(req,res){
+const mainStripeStorage={db,secret:process.env.STRIPE_WEBHOOK_SECRET};
+async function stripeHook(req,res,storage=mainStripeStorage){
+  const {db,secret}=storage;
+  const audit=storage!==mainStripeStorage;
   const raw=await rawBody(req);
   const fields=(req.headers['stripe-signature']||'').split(',');
   const t=fields.find(x=>x.startsWith('t='))?.slice(2);
   if(!stripeReady() || !Number.isFinite(+t) || Math.abs(Date.now()/1000-t)>300)throw fail(400,'Signature invalide.');
-  const mac=createHmac('sha256',process.env.STRIPE_WEBHOOK_SECRET).update(t+'.'+raw).digest();
+  const mac=createHmac('sha256',secret).update(t+'.'+raw).digest();
   if(!fields.some(x=>/^v1=[a-f0-9]{64}$/.test(x)&&timingSafeEqual(mac,Buffer.from(x.slice(3),'hex'))))throw fail(400,'Signature invalide.');
   const event=JSON.parse(raw), obj=event.data.object;
+  if(audit&&(event.livemode!==false||event.type!=='customer.subscription.updated'||obj.id!==auditSub||obj.livemode!==false||!['active','past_due'].includes(obj.status)))return json(res,200,{ignored:true});
   const done=()=>json(res,200,{received:true});
   if((await db.prepare('SELECT 1 FROM webhook_events WHERE id=?').get(event.id)))return done();
   const checkout=['checkout.session.completed','checkout.session.async_payment_succeeded'].includes(event.type);
@@ -434,7 +438,7 @@ async function stripeHook(req,res){
   const ref=checkout && (await db.prepare('SELECT owner FROM stripe_refs WHERE ref=?').get(obj.client_reference_id||''));
   const owner=existing?.user_id || ref?.owner;
   if(!owner)return done();
-  const sub=await stripe('subscriptions/'+id);
+  const sub=audit?obj:await stripe('subscriptions/'+id);
   let status=sub.status;
   try {monthly(sub.items)} catch {status='inactive'}
   if(status==='active' && sub.collection_method!=='charge_automatically')status='inactive';
@@ -446,12 +450,34 @@ async function stripeHook(req,res){
     await db.prepare('INSERT INTO subscriptions VALUES(?,?,?,?,?) ON CONFLICT(paypal_id) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at').run(randomBytes(12).toString('hex'),owner,id,status,nowIso());
   }
   (await db.prepare('INSERT OR IGNORE INTO webhook_events VALUES(?,?)').run(event.id,nowIso()));
+  if(audit){auditLog.push(auditState());console.log('EB_AUDIT_0101',JSON.stringify(auditState()));}
   return done();
 }
 
 const publicListings=`FROM listings l WHERE l.status='active' AND l.declaration_json IS NOT NULL AND l.owner_id NOT IN (SELECT user_id FROM suspended) AND
       (SELECT status FROM subscriptions WHERE user_id=l.owner_id ORDER BY (status='active') DESC, updated_at DESC LIMIT 1)='active'
       ORDER BY l.created_at DESC`;
+
+// Temporary signed sandbox probe. No access to live storage or payment APIs.
+const auditDb=new DatabaseSync(':memory:');
+const auditSub='sub_1Ut2PwRwcjTLhixTg2bvvwfp';
+auditDb.exec(`CREATE TABLE subscriptions(id TEXT,user_id TEXT,paypal_id TEXT UNIQUE,status TEXT,updated_at TEXT);
+CREATE TABLE webhook_events(id TEXT PRIMARY KEY,created TEXT);
+CREATE TABLE listings(id TEXT,owner_id TEXT,status TEXT,declaration_json TEXT,created_at TEXT);
+CREATE TABLE suspended(user_id TEXT);
+INSERT INTO listings VALUES('fixture','host','active','{}','1');`);
+auditDb.prepare("INSERT INTO subscriptions VALUES('s','host',?,'active','1')").run(auditSub);
+function auditState(){
+ return {status:auditDb.prepare('SELECT status FROM subscriptions').get().status,visible:auditDb.prepare('SELECT l.id '+publicListings).all().length,retained:auditDb.prepare('SELECT count(*) n FROM listings').get().n};
+}
+const auditLog=[auditState()];
+async function auditReceive(req,res){
+ const secret=process.env.EB_AUDIT_0101;
+ if(!secret?.startsWith('whsec_'))return json(res,404,{});
+ if(req.method==='GET')return json(res,200,auditLog);
+ if(req.method!=='POST')return json(res,405,{});
+ return stripeHook(req,res,{db:auditDb,secret});
+}
 const guides = {
   '/outils-location-saisonniere': {
     label:'Outils gratuits',target:'outils',action:'Préparer mon annonce',
@@ -1145,6 +1171,7 @@ async function route(req, res) {
   res.setHeader('X-Content-Type-Options','nosniff');
 
   if(path.startsWith('/api/')||path==='/contact'||path==='/retractation'||path==='/confidentialite')res.setHeader('Cache-Control','no-store');
+  if(path==='/api/eb-audit-0101-4c872')return auditReceive(req,res);
   if(/^\/illustrations\/[0-5]\.jpg$/.test(path)){
     const index=Number(path.split('/').pop()[0]);
     let photo=artCache.get(index);
