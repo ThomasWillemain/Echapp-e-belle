@@ -449,9 +449,9 @@ async function stripeHook(req,res){
   return done();
 }
 
-const publicListings=`FROM listings l WHERE l.status='active' AND l.declaration_json IS NOT NULL AND l.owner_id NOT IN (SELECT user_id FROM suspended) AND
-      (SELECT status FROM subscriptions WHERE user_id=l.owner_id ORDER BY (status='active') DESC, updated_at DESC LIMIT 1)='active'
-      ORDER BY l.created_at DESC`;
+const visibleListings=`FROM listings l WHERE l.status='active' AND l.declaration_json IS NOT NULL AND l.owner_id NOT IN (SELECT user_id FROM suspended) AND
+      (SELECT status FROM subscriptions WHERE user_id=l.owner_id ORDER BY (status='active') DESC, updated_at DESC LIMIT 1)='active'`;
+const publicListings=visibleListings+' ORDER BY l.created_at DESC';
 const guides = {
   '/outils-location-saisonniere': {
     label:'Outils gratuits',target:'outils',action:'Préparer mon annonce',
@@ -673,12 +673,16 @@ CREATE TABLE IF NOT EXISTS mail_outbox(
 CREATE INDEX IF NOT EXISTS mail_due ON mail_outbox(sent,available);
 CREATE TABLE IF NOT EXISTS mail_worker_state(id INTEGER PRIMARY KEY, last_seen INTEGER);
 `);
+await db.prepare('DROP TRIGGER IF EXISTS eb_mail_activated').run();
 for(const [kind,event,uid,ref,when] of [
  ['account','INSERT ON users','NEW.id','NEW.id','1'],
  ['listing','INSERT ON listings','NEW.owner_id','NEW.id',"NEW.status='pending'"],
  ['approved','UPDATE OF status ON listings','NEW.owner_id','NEW.id',"NEW.status='active' AND OLD.status<>'active'"],
  ['subscribed','INSERT ON subscriptions','NEW.user_id','NEW.paypal_id',"NEW.status='active' AND NEW.paypal_id LIKE 'sub_%'"],
- ['activated','UPDATE OF status ON subscriptions','NEW.user_id','NEW.paypal_id',"NEW.status='active' AND OLD.status<>'active' AND NEW.paypal_id LIKE 'sub_%'"],
+ ['activated','UPDATE OF status ON subscriptions','NEW.user_id','NEW.paypal_id',"NEW.status='active' AND OLD.status NOT IN ('active','past_due','unpaid') AND NEW.paypal_id LIKE 'sub_%'"],
+ ['overdue','UPDATE OF status ON subscriptions','NEW.user_id',"NEW.paypal_id||':'||NEW.updated_at","NEW.status IN ('past_due','unpaid') AND OLD.status NOT IN ('past_due','unpaid') AND NEW.paypal_id LIKE 'sub_%'"],
+ ['overdue','INSERT ON subscriptions','NEW.user_id',"NEW.paypal_id||':'||NEW.updated_at","NEW.status IN ('past_due','unpaid') AND NEW.paypal_id LIKE 'sub_%'"],
+ ['restored','UPDATE OF status ON subscriptions','NEW.user_id',"NEW.paypal_id||':'||NEW.updated_at","NEW.status='active' AND OLD.status IN ('past_due','unpaid') AND NEW.paypal_id LIKE 'sub_%'"],
  ['ended','UPDATE OF status ON subscriptions','NEW.user_id','NEW.paypal_id',"NEW.status IN ('canceled','cancelled') AND NEW.status<>OLD.status AND NEW.paypal_id LIKE 'sub_%'"],
  ...['guest','owner'].flatMap(role=>[
    [role+'_paid','UPDATE OF capture_id ON bookings','NEW.'+role+'_id','NEW.id',"NEW.capture_id IS NOT NULL AND OLD.capture_id IS NULL"],
@@ -687,7 +691,7 @@ for(const [kind,event,uid,ref,when] of [
  ]),
  ...['guest','owner'].flatMap(role=>['confirmed','cancelled'].map(status=>[role+'_'+status,'UPDATE OF status ON bookings','NEW.'+role+'_id','NEW.id',"NEW.status='"+status+"' AND OLD.status='"+(status==='confirmed'?'pending':'confirmed')+"'"]))
 ]){
- await db.prepare(`CREATE TRIGGER IF NOT EXISTS eb_mail_${kind} AFTER ${event} WHEN ${when}
+ await db.prepare(`CREATE TRIGGER IF NOT EXISTS eb_mail_${kind}${kind==="activated"?"_v2":kind==="overdue"&&event.startsWith("INSERT")?"_insert":""} AFTER ${event} WHEN ${when}
  BEGIN INSERT OR IGNORE INTO mail_outbox(user_id,kind,ref) VALUES(${uid},'${kind}',${ref}); END`).run();
 }
 const mailTexts={
@@ -711,7 +715,45 @@ async function scheduleEnd(user,sub){
  await db.prepare("INSERT OR IGNORE INTO mail_outbox(user_id,kind,ref) VALUES(?,'ending',?)").run(user,sub+':'+ts);
  return {message,effectiveAt:new Date(ts*1000).toISOString()};
 }
+async function billingNotice(row){
+ const [id]=row.ref.split(':');
+ if(!/^sub_[a-zA-Z0-9]+$/.test(id))return null;
+ const due=row.kind==='overdue';
+ const current=await db.prepare("SELECT status FROM subscriptions WHERE user_id=? AND paypal_id=?").get(row.user_id,id);
+ const eligible=status=>due?['past_due','unpaid'].includes(status):status==='active';
+ if(!eligible(current?.status))return null;
+ const newer=await db.prepare("SELECT 1 FROM mail_outbox WHERE user_id=? AND kind IN ('overdue','restored') AND instr(ref,?)=1 AND id>? LIMIT 1").get(row.user_id,id+':',row.id);
+ if(newer)return null;
+ // Only use the latest invoice returned with the owner's own subscription.
+ const sub=await stripe('subscriptions/'+id+'?expand[]=latest_invoice');
+ if(sub.id!==id||sub.livemode!==/^[sr]k_live_/.test(process.env.STRIPE_SECRET_KEY)||!eligible(sub.status))return null;
+ monthly(sub.items);
+ const bill=sub.latest_invoice;
+ if(!bill?.id||!sub.customer||bill.customer!==sub.customer||bill.livemode!==sub.livemode)throw fail(502,'Facture indisponible.');
+ const linked=bill.parent?.subscription_details?.subscription||bill.subscription;
+ if(linked&&linked!==id)return null;
+ if(due){
+   if(bill.amount_remaining===0||['paid','void'].includes(bill.status))return null;
+   if(bill.currency!=='eur'||bill.amount_remaining!==1000||bill.status&&bill.status!=='open')
+     return ['Vérifiez votre abonnement propriétaire','Votre abonnement à 10 € par mois est en attente de règlement. Contactez-nous pour vérifier le solde de votre facture avant tout paiement.'];
+   if(!URL.canParse(bill.hosted_invoice_url))throw fail(502,'Lien Stripe indisponible.');
+   const url=new URL(bill.hosted_invoice_url);
+   if(url.origin!=='https://invoice.stripe.com'||url.username||url.password||!url.pathname.startsWith('/i/'))throw fail(502,'Lien Stripe indisponible.');
+   const hidden=await subscriptionStatus(row.user_id)!=='active';
+   return ['Abonnement propriétaire — 10 € à régulariser','Le paiement de votre abonnement mensuel de 10 € a échoué.'+(hidden?' Vos annonces sont temporairement masquées. Elles restent enregistrées.':'')+'\n\nPour régler la facture de 10 € sur Stripe, ouvrez ce lien personnel sans le partager.\n'+url.href+'\n\nVous n’avez pas besoin de souscrire un nouvel abonnement. Une fois le paiement confirmé, vos annonces approuvées et éligibles redeviendront visibles automatiquement. Si vous avez déjà réglé cette facture, ignorez ce message.'];
+ }
+ if(bill.amount_remaining!==0||!(bill.amount_paid>0)||bill.status&&bill.status!=='paid')return null;
+ const visible=await db.prepare("SELECT count(*) AS n "+visibleListings+" AND l.owner_id=?").get(row.user_id);
+ const n=Number(visible.n);
+ const result=n===0?'Aucune annonce n’est actuellement visible. Consultez le statut de vos annonces dans votre espace propriétaire.':n===1?'Une annonce est de nouveau visible sur Échappée belle.':n+' annonces sont de nouveau visibles sur Échappée belle.';
+ return [n?'Paiement confirmé — '+(n===1?'annonce réactivée':'annonces réactivées'):'Abonnement régularisé','Nous avons reçu votre règlement. Votre abonnement à 10 € par mois est de nouveau actif. '+result];
+}
 async function mailContent(row){
+ if(row.kind==='overdue'||row.kind==='restored'){
+   const notice=await billingNotice(row);
+   if(!notice)return null;
+   return {to:row.email,subject:'Échappée belle — '+notice[0],body:'Bonjour,\n\n'+notice[1]+'\n\nMon espace : '+mailUrl+'\nContact : '+mailUrl+'contact\n\nÉchappée belle · Prenium Studio'};
+ }
  let content=mailTexts[row.kind==='activated'?'subscribed':row.kind];
  if(row.kind==='ending'&&/:\d+$/.test(row.ref))content=['Résiliation enregistrée',endNotice(Number(row.ref.split(':').pop()))];
  if(!content){
@@ -737,6 +779,7 @@ async function mailWorker(req,res){
  }
  if(action!=='next')throw fail(400,'Commande inconnue.');
  await db.prepare('INSERT OR REPLACE INTO mail_worker_state VALUES(1,unixepoch())').run();
+ for(let scan=0;scan<5;scan++){
  const claim=randomBytes(16).toString('hex');
  const item=await db.prepare(`UPDATE mail_outbox SET lease=?,available=unixepoch()+1800,attempts=attempts+1 WHERE id=(
  SELECT id FROM mail_outbox WHERE sent IS NULL AND attempts<4 AND available<=unixepoch() AND created>unixepoch()-172800
@@ -750,7 +793,13 @@ async function mailWorker(req,res){
  const user=await db.prepare('SELECT email FROM users WHERE id=?').get(item.user_id);
  if(!user||!/^[^\s,;<>@]+@[^\s,;<>@]+\.[^\s,;<>@]+$/.test(user.email))return json(res,200,{empty:true});
  const message=await mailContent({...item,email:user.email});
+ if(!message&&['overdue','restored'].includes(item.kind)){
+   await db.prepare('UPDATE mail_outbox SET attempts=4,lease=NULL WHERE id=? AND lease=?').run(item.id,claim);
+   continue;
+ }
  return json(res,200,message?{...message,id:item.id,lease:claim}:{empty:true});
+ }
+ return json(res,200,{empty:true});
 }
 
 async function cleanRecords(){
