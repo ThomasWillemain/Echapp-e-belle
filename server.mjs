@@ -162,7 +162,7 @@ async function subscriptionStatus(userId) {
 }
 
 // Keep dated declarations with each listing, without exposing residence status publicly.
-for(const [table,column] of [['users','terms_version'],['listings','declaration_json'],['bookings','pay_lock'],['bookings','card_account'],['users','card_host'],['users','card_enabled']]){
+for(const [table,column] of [['users','terms_version'],['listings','declaration_json'],['bookings','pay_lock'],['bookings','card_account'],['listings','deposit_pct'],['bookings','deposit_pct'],['bookings','deposit_id'],['bookings','card_step'],['bookings','deposit_refund'],['users','card_host'],['users','card_enabled']]){
   const fields=await db.prepare('PRAGMA table_info('+table+')').all();
   if(!fields.some(field=>field.name===column)){
     try{await db.exec('ALTER TABLE '+table+' ADD COLUMN '+column+' TEXT')}
@@ -225,7 +225,7 @@ async function listingRow(row) {
   const owner = (await db.prepare('SELECT name FROM users WHERE id=?').get(row.owner_id));
   const review = (await db.prepare(`SELECT AVG(r.rating) rating, COUNT(*) count FROM reviews r
     JOIN bookings b ON b.id=r.booking_id WHERE b.listing_id=?`).get(row.id));
-  return { id: row.id, title: row.title, place: row.place, country: country || (category && category!=='Hébergement hors de France'?'FR':''), type: row.type, price: row.price_cents / 100,
+  return { depositPct:Number(row.deposit_pct||0), id: row.id, title: row.title, place: row.place, country: country || (category && category!=='Hébergement hors de France'?'FR':''), type: row.type, price: row.price_cents / 100,
     rating: review.count ? Number(review.rating).toFixed(2) : 'Nouveau', reviews: review.count,
     hostType,capacity,registration,professional,status:row.status, tag: '', img: row.image, images: JSON.parse(row.images_json), desc: row.description, owner: owner?.name || 'Hôte' };
 }
@@ -328,7 +328,20 @@ async function hostReady(acct){
   const a=await connectApi('accounts/'+acct);
   return a.id===acct&&a.charges_enabled===true&&a.payouts_enabled===true&&a.capabilities?.card_payments==='active';
 }
+function depositAmount(b){
+ const pct=Number(b.deposit_pct);
+ const amount=Math.round(b.total_cents*pct/100);
+ return Number.isInteger(pct)&&pct>=10&&pct<=50&&amount>=50&&b.total_cents-amount>=50?amount:0;
+}
+function payable(b,step){
+ const part=depositAmount(b);
+ if(step==='balance'&&part&&b.deposit_id)return b.total_cents-part;
+ if(step==='deposit'&&part&&!b.deposit_id)return part;
+ if(step==='full'&&!b.deposit_id)return b.total_cents;
+ throw fail(409,'Échéance indisponible. Actualisez le séjour.');
+}
 async function cardSession(b,stop=false){
+  const step=b.card_step||'full',amount=payable(b,step);
   const token=b.pay_lock;
   if(!token?.startsWith('card:'))return;
   const path='checkout/sessions/';
@@ -343,23 +356,25 @@ async function cardSession(b,stop=false){
     if(!nonce||!Number(until))throw fail(409,'Paiement à vérifier.');
     session=await connectApi('checkout/sessions',{
       mode:'payment','payment_method_types[0]':'card',client_reference_id:b.id,
-      'line_items[0][price_data][currency]':'eur','line_items[0][price_data][unit_amount]':String(b.total_cents),
-      'line_items[0][price_data][product_data][name]':'Séjour du '+b.starts_on+' au '+b.ends_on,
+      'line_items[0][price_data][currency]':'eur','line_items[0][price_data][unit_amount]':String(amount),
+      'line_items[0][price_data][product_data][name]':(step==='deposit'?'Acompte · ':step==='balance'?'Solde · ':'')+'Séjour du '+b.starts_on+' au '+b.ends_on,
       'line_items[0][quantity]':'1',expires_at:until,
       success_url:BASE_URL+'/?card=return',cancel_url:BASE_URL+'/?card=return'
     },b.card_account,'stay-'+nonce).catch(async error=>{
       if(error.rejected&&Number(until)>Date.now()/1000+1850)
-        await db.prepare('UPDATE bookings SET pay_lock=NULL,card_account=NULL WHERE id=? AND pay_lock=? AND capture_id IS NULL').run(b.id,token);
+        await db.prepare('UPDATE bookings SET pay_lock=NULL,card_step=NULL,card_account=CASE WHEN deposit_id IS NULL THEN NULL ELSE card_account END WHERE id=? AND pay_lock=? AND capture_id IS NULL').run(b.id,token);
       throw error;
     });
   }
-  if(session.client_reference_id!==b.id||session.amount_total!==b.total_cents||session.currency!=='eur'||
+  if(session.client_reference_id!==b.id||session.amount_total!==amount||session.currency!=='eur'||
     session.mode!=='payment'||!/^cs_(test|live)_[a-zA-Z0-9]+$/.test(session.id)||
     session.livemode!==/^[sr]k_live_/.test(process.env.STRIPE_SECRET_KEY))throw fail(409,'Vérification du montant ou du séjour impossible.');
   if(session.status==='complete'&&session.payment_status==='paid'&&/^pi_[a-zA-Z0-9]+$/.test(session.payment_intent)){
-    await db.prepare("UPDATE bookings SET capture_id=?,pay_lock=NULL WHERE id=? AND pay_lock=? AND capture_id IS NULL AND status='confirmed'").run(session.payment_intent,b.id,token);
+    if(session.payment_intent===b.deposit_id)throw fail(409,'Paiement déjà comptabilisé.');
+    const column=step==='deposit'?'deposit_id':'capture_id';
+    await db.prepare("UPDATE bookings SET "+column+"=?,pay_lock=NULL,card_step=NULL WHERE id=? AND pay_lock=? AND capture_id IS NULL AND status='confirmed'").run(session.payment_intent,b.id,token);
   }else if(session.status==='expired'&&session.payment_status==='unpaid'){
-    await db.prepare('UPDATE bookings SET pay_lock=NULL,card_account=NULL WHERE id=? AND pay_lock=? AND capture_id IS NULL').run(b.id,token);
+    await db.prepare('UPDATE bookings SET pay_lock=NULL,card_step=NULL,card_account=CASE WHEN deposit_id IS NULL THEN NULL ELSE card_account END WHERE id=? AND pay_lock=? AND capture_id IS NULL').run(b.id,token);
   }else if(session.status==='open'&&session.payment_status==='unpaid'&&session.url?.startsWith('https://checkout.stripe.com/')){
     const next='card:'+session.id;
     if(next!==token){
@@ -502,7 +517,7 @@ const guides = {
       ['Précisez les détails pratiques','Un canapé convertible dans le salon et une chambre fermée ne répondent pas aux mêmes besoins. Décrivez la répartition des lits, les escaliers et le trajet depuis le stationnement.'],
       ['Quel prix indiquer ?','Pour une location à 85 € la nuit, quatre nuits représentent 340 €. Si un forfait ménage de 40 € s’ajoute, précisez-le dès l’annonce et confirmez par écrit le total de 380 € ainsi que toute autre somme due. Distinguez toujours le prix du séjour de la caution restituable.'],
       ['Après la première demande','Retrouvez les demandes dans Mes logements. Vérifiez vos disponibilités, les nuits déjà louées ailleurs et les conditions de règlement avec le voyageur. Une demande expire au plus tard après 48 heures. Confirmez uniquement après accord écrit. Consultez les <a href="/cgu">conditions de publication et de résiliation</a>.'],
-      ['Préparez la mise en ligne','Vérifiez votre prix par nuit et vos disponibilités avant de signer un contrat. L’abonnement hôte coûte 10 € par mois via Stripe. Vous recevez le règlement du séjour à l’arrivée ou via PayPal lorsque votre compte vendeur est autorisé et lié.']
+      ['Préparez la mise en ligne','Vérifiez votre prix par nuit et vos disponibilités avant de signer un contrat. L’abonnement hôte coûte 10 € par mois via Stripe. Avec Stripe Connect, vous pouvez proposer la carte en une fois ou un acompte avec solde avant l’arrivée. Le paiement sur place reste possible.']
     ], action:'Commencer mon annonce', target:'hotes'
   }
 };
@@ -524,6 +539,7 @@ const legalPages={
  ['Abonnement des propriétaires','Le service de publication coûte 10 € par mois avec renouvellement mensuel via Stripe. Le montant et les conditions du paiement sont affichés avant validation. La souscription ne garantit aucune réservation. Depuis votre espace, choisissez Abonnement propriétaire puis Résilier mon abonnement. La résiliation est demandée pour la fin de la période payée. La date effective est communiquée par e-mail. Les annonces cessent alors d’être visibles. La suppression d’une annonce ou la suspension du compte ne résilie pas automatiquement l’abonnement.'],
  ['Rétractation','Si vous souscrivez l’abonnement à distance comme consommateur, vous pouvez en principe vous rétracter dans les 14 jours suivant la conclusion du contrat. Envoyez via le <a href="/retractation">formulaire de rétractation</a> ou par courrier une déclaration claire avec votre nom, votre e-mail et la date de souscription. Exemple à adapter — Je vous notifie ma rétractation de l’abonnement Échappée belle souscrit le …, au nom de …, à la date du … . Un montant proportionnel au service déjà fourni peut être dû en cas de demande expresse d’exécution anticipée dans les conditions légales. L’hébergement touristique à dates déterminées ne bénéficie pas du délai légal de rétractation de 14 jours, conformément à l’article L. 221-28, 12° du Code de la consommation.'],
  ['Demande et règlement direct','Une demande de 1 à 90 nuits, sans engagement, expire après 48 heures au plus tard. Avant confirmation, l’hôte et le voyageur concluent directement un contrat écrit précisant le descriptif, les dates, le prix total, les taxes, les conditions d’annulation et les moyens de règlement. L’hôte enregistre ensuite leur accord dans Mes logements. Le voyageur règle directement l’hôte à l’arrivée, par exemple par carte sur son terminal, et demande un reçu. Le paiement sur place reste possible. Si le propriétaire active Stripe Connect, le voyageur peut régler par carte dans Mes voyages après confirmation et avant le jour d’arrivée. Le propriétaire reçoit le paiement sur son compte Stripe et supporte les frais Stripe applicables. Si le propriétaire a connecté un compte vendeur éligible et si PayPal a autorisé la plateforme, le voyageur peut aussi payer en euros depuis Mes voyages après confirmation et avant le jour d’arrivée. Le montant affiché est versé au propriétaire via PayPal. Vérifiez le contrat et le montant avant de payer. Ne payez jamais deux fois ni via un lien reçu par message. Ne communiquez jamais de données bancaires par messagerie.'],
+ ['Acompte par carte','L’hôte peut proposer un acompte de 10 à 50 % par logement pour les nouvelles demandes. Le taux retenu lors de la demande, le montant de chaque versement, les conditions d’annulation et l’échéance doivent figurer dans le contrat écrit. Le voyageur peut aussi choisir le paiement intégral par carte si disponible ou sur place. Après confirmation, l’option acompte est accessible au moins 24 h avant le début du jour d’arrivée (UTC). Le solde est à régler manuellement dans Mes voyages avant l’arrivée, en ouvrant le paiement avant 23 h 28 UTC la veille et en le terminant avant minuit UTC. Il n’y a ni prélèvement ni annulation automatique. Si le délai est dépassé, contactez l’hôte pour convenir par écrit du règlement du seul solde.'],
  ['Annulation','Avant le jour d’arrivée, signalez toute annulation dans votre tableau de bord et à votre cocontractant. Les conditions du contrat écrit et les droits impératifs restent applicables. En cas de paiement par carte via Stripe ou par PayPal, le voyageur demande l’annulation par écrit à l’hôte et conserve une copie. Le propriétaire traite les remboursements selon le contrat via le prestataire concerné. Une annulation par l’hôte sur le site avant l’arrivée déclenche une demande de remboursement intégral du paiement en ligne. Les délais de crédit dépendent du prestataire.'],
  ['Messages, avis et modération','Utilisez la messagerie pour organiser le séjour. Le harcèlement, les discriminations, les faux avis et les annonces trompeuses sont interdits. Un voyageur peut déposer un seul avis par réservation confirmée après la fin du séjour. Les notes contribuent à la moyenne du logement. Une annonce peut être masquée ou retirée et un compte suspendu en cas de manquement. Vous pouvez signaler une difficulté ou contester une décision via le formulaire de contact.'],
  ['Réclamations et litiges','Contactez l’hôte pour les difficultés relatives au logement et Prenium Studio pour le fonctionnement du site ou la facturation de l’abonnement. Conservez votre référence de réservation. Pour un litige de consommation avec Prenium Studio portant sur son service, après une réclamation écrite préalable restée sans solution, vous pouvez saisir gratuitement le Centre de la Médiation de la Consommation de Conciliateurs de Justice (CM2C), dans l’année suivant votre réclamation. Déposez votre dossier sur <a href="https://www.cm2c.net/">www.cm2c.net</a> ou écrivez à CM2C, 14 rue Saint-Jean, 75017 Paris. Joignez la réclamation et les justificatifs utiles. Pour un litige avec un hébergeur professionnel concernant le séjour, consultez les coordonnées du médiateur désigné par cet hébergeur. Les droits impératifs et les voies de recours devant les juridictions compétentes restent ouverts.']
@@ -685,6 +701,7 @@ for(const [kind,event,uid,ref,when] of [
  ['restored','UPDATE OF status ON subscriptions','NEW.user_id',"NEW.paypal_id||':'||NEW.updated_at","NEW.status='active' AND OLD.status IN ('past_due','unpaid') AND NEW.paypal_id LIKE 'sub_%'"],
  ['ended','UPDATE OF status ON subscriptions','NEW.user_id','NEW.paypal_id',"NEW.status IN ('canceled','cancelled') AND NEW.status<>OLD.status AND NEW.paypal_id LIKE 'sub_%'"],
  ...['guest','owner'].flatMap(role=>[
+   [role+'_deposit','UPDATE OF deposit_id ON bookings','NEW.'+role+'_id','NEW.id',"NEW.deposit_id IS NOT NULL AND OLD.deposit_id IS NULL"],
    [role+'_paid','UPDATE OF capture_id ON bookings','NEW.'+role+'_id','NEW.id',"NEW.capture_id IS NOT NULL AND OLD.capture_id IS NULL"],
    [role+'_requested','INSERT ON bookings','NEW.'+role+'_id','NEW.id',"NEW.status='pending' AND NEW.paypal_order_id IS NULL"],
    [role+'_withdrawn','UPDATE OF status ON bookings','NEW.'+role+'_id','NEW.id',"OLD.status='pending' AND NEW.status IN ('cancelled','expired') AND NEW.paypal_order_id IS NULL"]
@@ -757,14 +774,20 @@ async function mailContent(row){
  let content=mailTexts[row.kind==='activated'?'subscribed':row.kind];
  if(row.kind==='ending'&&/:\d+$/.test(row.ref))content=['Résiliation enregistrée',endNotice(Number(row.ref.split(':').pop()))];
  if(!content){
-   const b=await db.prepare('SELECT starts_on,ends_on,total_cents,refund_cents FROM bookings WHERE id=? AND (guest_id=? OR owner_id=?)').get(row.ref,row.user_id,row.user_id);
+   const b=await db.prepare('SELECT starts_on,ends_on,total_cents,refund_cents,deposit_pct,capture_id,status FROM bookings WHERE id=? AND (guest_id=? OR owner_id=?)').get(row.ref,row.user_id,row.user_id);
    if(!b)return null;
    const cancelled=row.kind.endsWith('_cancelled'),host=row.kind.startsWith('owner_');
    if(![b.starts_on,b.ends_on].every(date=>/^\d{4}-\d{2}-\d{2}$/.test(date)))return null;
+   if(row.kind.endsWith('_deposit')){
+     if(b.capture_id||b.status!=='confirmed')return null;
+     const part=depositAmount(b),deadline=new Date(Date.parse(b.starts_on)-86400000).toISOString().slice(0,10);
+     content=['Acompte reçu · '+(part/100).toFixed(2)+' €','Séjour du '+b.starts_on+' au '+b.ends_on+'. Solde : '+((b.total_cents-part)/100).toFixed(2)+' €. '+(host?'Le voyageur règle le solde':'Réglez le solde')+' par carte dans Mes voyages au plus tard le '+deadline+' avant 23 h 28 UTC. Aucun prélèvement automatique. Ne payez jamais par lien reçu en messagerie.'];
+   }else{
    const period='Les détails sont disponibles dans votre tableau de bord.';
    const request=row.kind.endsWith('_requested'),closed=cancelled||row.kind.endsWith('_withdrawn');
    const paid=row.kind.endsWith('_paid');
    content=[paid?'Paiement du séjour confirmé':closed?'Séjour annulé ou demande expirée':request?(host?'Nouvelle demande de séjour':'Demande envoyée'):'Séjour confirmé',period+'\n'+(paid?'Ne réglez pas le séjour une seconde fois.':closed?'Consultez votre accord écrit.':request?'Demande sans engagement valable au maximum 48 heures. Convenez des conditions par écrit avant confirmation.':'Règlement à l’arrivée ou en ligne si disponible dans Mes voyages. Ne suivez aucun lien de paiement reçu par message.')];
+   }
  }
  return {to:row.email,subject:'Échappée belle — '+content[0],body:'Bonjour,\n\n'+content[1]+'\n\nMon espace : '+mailUrl+'\nConditions : '+mailUrl+'cgu\nContact : '+mailUrl+'contact\n\nÉchappée belle · Prenium Studio'};
 }
@@ -793,7 +816,7 @@ async function mailWorker(req,res){
  const user=await db.prepare('SELECT email FROM users WHERE id=?').get(item.user_id);
  if(!user||!/^[^\s,;<>@]+@[^\s,;<>@]+\.[^\s,;<>@]+$/.test(user.email))return json(res,200,{empty:true});
  const message=await mailContent({...item,email:user.email});
- if(!message&&['overdue','restored'].includes(item.kind)){
+ if(!message&&(['overdue','restored'].includes(item.kind)||item.kind.endsWith('_deposit'))){
    await db.prepare('UPDATE mail_outbox SET attempts=4,lease=NULL WHERE id=? AND lease=?').run(item.id,claim);
    continue;
  }
@@ -1285,15 +1308,33 @@ async function route(req, res) {
     if(!link.url?.startsWith('https://connect.stripe.com/'))throw fail(503,'Lien Stripe indisponible.');
     return json(res,200,{url:link.url});
   }
+  if(req.method==='POST'&&path==='/api/listings/deposit'){
+    const user=await requireSession(req),data=await body(req);
+    const pct=data.pct;
+    if(!Number.isInteger(pct)||(pct!==0&&(pct<10||pct>50)))throw fail(400,'Choisissez de 10 à 50 % ou désactivez l’acompte.');
+    if(pct){
+      const host=await db.prepare('SELECT card_host FROM users WHERE id=?').get(user.id);
+      if(!connectReady||!await hostReady(host.card_host))throw fail(409,'Activez Stripe Connect avant de proposer un acompte.');
+    }
+    const result=await db.prepare("UPDATE listings SET deposit_pct=? WHERE id=? AND owner_id=? AND status!='removed'").run(String(pct),String(data.id),user.id);
+    if(!result.changes)throw fail(404,'Annonce introuvable.');
+    return json(res,200,{pct});
+  }
   if(req.method==='POST'&&path==='/api/card/stay'){
     const s=await requireSession(req),data=await body(req);
     const b=await db.prepare("SELECT b.*,u.card_host,u.card_enabled FROM bookings b JOIN users u ON u.id=b.owner_id WHERE b.id=? AND b.guest_id=? AND b.status='confirmed' AND b.capture_id IS NULL AND b.paypal_order_id IS NULL").get(String(data.id),s.id);
-    if(!b||data.cents!==b.total_cents)throw fail(409,'Vérifiez la réservation et son montant.');
+    const step=data.step??'full';
+    if(!b||data.cents!==payable(b,step)||(b.pay_lock&&step!==(b.card_step||'full')))throw fail(409,'Vérifiez la réservation et son montant.');
     if(!b.pay_lock){
       if(data.stop||!connectReady||b.card_enabled!=='yes'||b.starts_on<=nowIso().slice(0,10)||!(await hostReady(b.card_host)))throw fail(409,'Paiement par carte indisponible.');
-      b.pay_lock='card:'+randomBytes(16).toString('hex')+':'+(Math.floor(Date.now()/1000)+3600);
+      const now=Math.floor(Date.now()/1000),cutoff=Date.parse(b.starts_on+'T00:00:00Z')/1000;
+      if(step==='deposit'&&cutoff-now<86400)throw fail(409,'Moins de 24 h avant le jour d’arrivée. Choisissez le paiement intégral.');
+      if(b.deposit_id&&b.card_account!==b.card_host)throw fail(409,'Le compte de l’hôte a changé. Contactez le support.');
+      if(step==='balance'&&cutoff-now<=1920)throw fail(409,'Délai de paiement par carte dépassé. Contactez l’hôte pour le solde.');
+      b.card_step=step;
+      b.pay_lock='card:'+randomBytes(16).toString('hex')+':'+(step==='balance'?Math.min(now+3600,cutoff):now+3600);
       b.card_account=b.card_host;
-      const lock=await db.prepare("UPDATE bookings SET pay_lock=?,card_account=? WHERE id=? AND pay_lock IS NULL AND paypal_order_id IS NULL AND capture_id IS NULL AND status='confirmed' AND owner_id NOT IN (SELECT user_id FROM suspended)").run(b.pay_lock,b.card_account,b.id);
+      const lock=await db.prepare("UPDATE bookings SET pay_lock=?,card_account=?,card_step=? WHERE id=? AND deposit_id IS ? AND pay_lock IS NULL AND paypal_order_id IS NULL AND capture_id IS NULL AND status='confirmed' AND owner_id NOT IN (SELECT user_id FROM suspended)").run(b.pay_lock,b.card_account,step,b.id,b.deposit_id);
       if(!lock.changes)throw fail(409,'Actualisez la réservation.');
     }
     if(!b.pay_lock.startsWith('card:'))throw fail(409,'Autre paiement en cours.');
@@ -1421,9 +1462,10 @@ async function route(req, res) {
       }catch{hostCard.card_enabled=null;}
     }
     const listings = await Promise.all((await db.prepare('SELECT * FROM listings WHERE owner_id=? ORDER BY created_at DESC').all(s.id)).map(async row=>({...await listingRow(row),annual:JSON.parse(row.declaration_json||'{}').residence==='Oui'})));
-    const bookings = (await db.prepare(`SELECT b.id,b.listing_id,b.guest_id,b.owner_id,b.starts_on,b.ends_on,b.guests,b.total_cents,b.status,b.refund_cents,(b.card_account IS NOT NULL) card,(o.card_enabled='yes' AND b.paypal_order_id IS NULL) card_ok,(b.capture_id IS NOT NULL) paid,(b.pay_lock IS NOT NULL) processing,(l.paypal_merchant_id IS NOT NULL) can_pay,l.title listing_title,l.place,g.name guest_name,
+    const bookings = (await db.prepare(`SELECT b.id,b.listing_id,b.guest_id,b.owner_id,b.starts_on,b.ends_on,b.guests,b.total_cents,b.status,b.refund_cents,b.deposit_pct,b.card_step,(b.deposit_id IS NOT NULL) deposit_paid,(b.pay_lock='refund') refunding,(b.card_account IS NOT NULL) card,(o.card_enabled='yes' AND b.paypal_order_id IS NULL) card_ok,(b.capture_id IS NOT NULL) paid,(b.pay_lock IS NOT NULL) processing,(l.paypal_merchant_id IS NOT NULL) can_pay,l.title listing_title,l.place,g.name guest_name,
       o.name owner_name FROM bookings b JOIN listings l ON l.id=b.listing_id JOIN users g ON g.id=b.guest_id
       JOIN users o ON o.id=b.owner_id WHERE b.guest_id=? OR b.owner_id=? ORDER BY b.created_at DESC`).all(s.id,s.id));
+    for(const b of bookings)b.deposit_cents=depositAmount(b);
     const reviews = (await db.prepare(`SELECT r.*, b.listing_id FROM reviews r JOIN bookings b ON b.id=r.booking_id
       JOIN listings l ON l.id=b.listing_id WHERE l.owner_id=?`).all(s.id));
     return json(res, 200, { listings, bookings, reviews, cardReady:connectReady,merchantCountries:hostCard.card_host?[]:merchantCountries,cardLinked:hostCard.card_enabled==='yes', paypalReady:onlineReady(),sellerLinked:Boolean((await db.prepare('SELECT paypal_merchant_id FROM users WHERE id=?').get(s.id)).paypal_merchant_id),subscription: await subscriptionStatus(s.id) });
@@ -1499,8 +1541,8 @@ async function route(req, res) {
     const id = randomBytes(12).toString('hex');
 
     const quota=checkNights(listing,start,end);
-    const inserted=(await db.prepare(`INSERT INTO bookings(id,listing_id,guest_id,owner_id,starts_on,ends_on,guests,total_cents,status,platform_fee_cents,created_at)
-      SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM bookings WHERE listing_id=? AND status IN ('pending','confirmed') AND starts_on<? AND ends_on>?)${quota.sql}`).run(id,listing.id,s.id,listing.owner_id,start,end,guests,total,'pending',0,nowIso(),listing.id,end,start,...quota.args));
+    const inserted=(await db.prepare(`INSERT INTO bookings(id,listing_id,guest_id,owner_id,starts_on,ends_on,guests,total_cents,status,platform_fee_cents,created_at,deposit_pct)
+      SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM bookings WHERE listing_id=? AND status IN ('pending','confirmed') AND starts_on<? AND ends_on>?)${quota.sql}`).run(id,listing.id,s.id,listing.owner_id,start,end,guests,total,'pending',0,nowIso(),listing.deposit_pct||'0',listing.id,end,start,...quota.args));
     if(!inserted.changes)throw fail(409,'Dates indisponibles ou plafond annuel de location atteint.');
     return json(res,201,{bookingId:id,total:total/100,message:'Demande envoyée. Convenez des conditions par écrit avec votre hôte. Aucun débit.'});
   }
@@ -1538,7 +1580,7 @@ async function route(req, res) {
   }
   if(req.method==='POST'&&path==='/api/paypal/order'){
     const actor=await requireSession(req),data=await body(req);
-    const b=await db.prepare("SELECT b.*,l.paypal_merchant_id FROM bookings b JOIN listings l ON b.listing_id=l.id WHERE b.id=? AND b.guest_id=? AND b.status='confirmed' AND b.capture_id IS NULL AND b.pay_lock IS NULL AND b.starts_on>? AND l.owner_id NOT IN (SELECT user_id FROM suspended)").get(String(data.id),actor.id,nowIso().slice(0,10));
+    const b=await db.prepare("SELECT b.*,l.paypal_merchant_id FROM bookings b JOIN listings l ON b.listing_id=l.id WHERE b.id=? AND b.guest_id=? AND b.status='confirmed' AND b.capture_id IS NULL AND b.deposit_id IS NULL AND b.pay_lock IS NULL AND b.starts_on>? AND l.owner_id NOT IN (SELECT user_id FROM suspended)").get(String(data.id),actor.id,nowIso().slice(0,10));
     if(!b?.paypal_merchant_id||data.cents!==b.total_cents)throw fail(409,'Vérifiez la réservation et son montant.');
     const seller=b.paypal_merchant_id;
     const order=await paypalApi('/v2/checkout/orders','POST',{
@@ -1547,7 +1589,7 @@ async function route(req, res) {
     },randomBytes(16).toString('hex'),seller);
     const url=order.links?.find(l=>l.rel==='approve'||l.rel==='payer-action')?.href;
     if(!safePaypal(url)||!order.id)throw fail(502,'Lien PayPal indisponible.');
-    const result=await db.prepare("UPDATE bookings SET paypal_order_id=? WHERE id=? AND status='confirmed' AND pay_lock IS NULL AND capture_id IS NULL AND paypal_order_id IS ?").run(order.id,b.id,b.paypal_order_id);
+    const result=await db.prepare("UPDATE bookings SET paypal_order_id=? WHERE id=? AND deposit_id IS NULL AND status='confirmed' AND pay_lock IS NULL AND capture_id IS NULL AND paypal_order_id IS ?").run(order.id,b.id,b.paypal_order_id);
     if(!result.changes)throw fail(409,'Actualisez votre réservation.');
     return json(res,201,{url});
   }
@@ -1580,11 +1622,32 @@ async function route(req, res) {
     const byGuest=s.id===b.guest_id;const byOwner=s.id===b.owner_id;
     if(!byGuest&&!byOwner)throw fail(403,'Cette réservation ne vous appartient pas.');
     if(!['pending','confirmed'].includes(b.status))throw fail(409,'Cette réservation ne peut plus être annulée.');
+    if(b.deposit_id){
+      if(!byOwner||!b.card_account||(!b.pay_lock&&b.starts_on<=nowIso().slice(0,10)))throw fail(409,'Contactez le propriétaire pour le remboursement selon votre contrat.');
+      if(b.pay_lock!=='refund'){
+        const locked=await db.prepare("UPDATE bookings SET pay_lock='refund' WHERE id=? AND status='confirmed' AND pay_lock IS NULL AND deposit_id=? AND capture_id IS ?").run(b.id,b.deposit_id,b.capture_id);
+        if(!locked.changes)throw fail(409,'Paiement en cours ou modifié. Actualisez le séjour.');
+      }
+      const part=depositAmount(b);
+      if(!part)throw fail(409,'Montant à vérifier.');
+      const sendRefund=async (intent,cents,stage)=>{
+        const result=await connectApi('refunds',{payment_intent:intent,amount:String(cents)},b.card_account,'refund-'+stage+'-'+b.id);
+        if(!result.id||result.payment_intent!==intent||result.amount!==cents||!['pending','succeeded'].includes(result.status))throw fail(409,'Remboursement à vérifier avec Stripe.');
+        return result.id;
+      };
+      if(!b.deposit_refund){
+        b.deposit_refund=await sendRefund(b.deposit_id,part,'deposit');
+        await db.prepare("UPDATE bookings SET deposit_refund=? WHERE id=? AND pay_lock='refund'").run(b.deposit_refund,b.id);
+      }
+      const last=b.capture_id?await sendRefund(b.capture_id,b.total_cents-part,'balance'):b.deposit_refund;
+      await db.prepare("UPDATE bookings SET status='cancelled',refund_id=?,refund_cents=?,cancelled_at=?,pay_lock=NULL WHERE id=? AND pay_lock='refund'").run(last,b.capture_id?b.total_cents:part,nowIso(),b.id);
+      return json(res,200,{ok:true,message:'Remboursement des montants encaissés demandé.'});
+    }
     if(b.pay_lock)throw fail(409,'Paiement en cours de vérification. Ne réglez pas une seconde fois.');
     if(b.capture_id&&(!byOwner||b.starts_on<=nowIso().slice(0,10)))throw fail(409,'Contactez votre cocontractant pour appliquer les conditions écrites et traiter le remboursement en ligne.');
     if(!b.capture_id){
       if(b.status==='confirmed'&&b.starts_on<=nowIso().slice(0,10))throw fail(409,'Séjour commencé. Contactez directement votre interlocuteur.');
-      const change=await db.prepare("UPDATE bookings SET status='cancelled',cancelled_at=? WHERE id=? AND status=? AND pay_lock IS NULL AND capture_id IS NULL").run(nowIso(),b.id,b.status);
+      const change=await db.prepare("UPDATE bookings SET status='cancelled',cancelled_at=? WHERE id=? AND status=? AND pay_lock IS NULL AND capture_id IS NULL AND deposit_id IS NULL").run(nowIso(),b.id,b.status);
       if(!change.changes)throw fail(409,'Statut modifié. Actualisez la page.');
       return json(res,200,{ok:true,message:'Annulation enregistrée. Aucun paiement sur le site.'});
     }

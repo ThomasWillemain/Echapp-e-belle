@@ -103,7 +103,7 @@ async function refreshListings() { try { listingCache = (await api('/api/listing
 function openStay(id) {
   const s = stays().find(x => x.id === id); if (!s) return;
   const photos = Array.isArray(s.images) && s.images.length ? s.images : [s.img];
-  modal(`<button class="close" onclick="closeModal()">×</button><img src="${esc(imageUrl(photos[0]))}" alt="${esc(s.title)}" style="width:100%;height:220px;object-fit:cover;border-radius:10px;margin-bottom:18px"><div class="eyebrow">${esc(s.type)} · ★ ${esc(s.rating || 'Nouveau')}</div><h2 data-detail-id="${esc(s.id)}">${esc(s.title)}</h2><p class="hint">${esc(displayPlace(s))} · proposé par ${esc(s.owner || 'un hôte Échappée belle')} · ${esc(s.hostType)} · ${Number(s.capacity)} personnes maximum</p><p class="notice" style="overflow-wrap:anywhere">${s.registration?'Enregistrement n° '+esc(s.registration)+'<br>':''}${s.hostType==='Professionnel'?esc(s.professional):'Ce logement est proposé par un particulier. Les protections propres aux contrats avec un professionnel ne s’appliquent pas à cette location.'}</p><p style="font-size:13px;line-height:1.7;color:#627068" data-listing-description>${esc(s.desc)}</p>${photos.length > 1 ? `<div class="photo-strip">${photos.slice(1).map(img => `<img src="${esc(imageUrl(img))}" alt="Photo supplémentaire de ${esc(s.title)}" style="width:72px;height:60px;object-fit:cover;border-radius:8px">`).join('')}</div>` : ''}<form onsubmit="bookStay(event,'${esc(s.id)}')"><div class="formgrid"><div class="field"><label>Arrivée</label><input type="date" name="start" required></div><div class="field"><label>Départ</label><input type="date" name="end" required></div></div><div class="field"><label>Voyageurs</label><select name="guests"><option value="2">2 voyageurs</option><option value="1">1 voyageur</option><option value="3">3 voyageurs</option><option value="4">4 voyageurs</option>${Array.from({length:12},(_,i)=>`<option value="${i+5}">${i+5} voyageurs</option>`).join("")}</select></div><div class="notice">Paiement sur place à l’arrivée ou par carte ou PayPal après confirmation si le bouton est disponible dans Mes voyages. Demande gratuite sans engagement et contrat écrit avant confirmation. Ne payez aucune avance. <a href="#" onclick="openLegal();return false">Voir les conditions</a>.</div><button class="solid full">Demander ce séjour · ${Number(s.price).toFixed(2)} € / nuit</button></form><button class="outline full" style="margin-top:10px" onclick="messageHost('${esc(s.id)}')">Écrire à l’hôte</button>`);
+  modal(`<button class="close" onclick="closeModal()">×</button><img src="${esc(imageUrl(photos[0]))}" alt="${esc(s.title)}" style="width:100%;height:220px;object-fit:cover;border-radius:10px;margin-bottom:18px"><div class="eyebrow">${esc(s.type)} · ★ ${esc(s.rating || 'Nouveau')}</div><h2 data-detail-id="${esc(s.id)}">${esc(s.title)}</h2><p class="hint">${esc(displayPlace(s))} · proposé par ${esc(s.owner || 'un hôte Échappée belle')} · ${esc(s.hostType)} · ${Number(s.capacity)} personnes maximum</p><p class="notice" style="overflow-wrap:anywhere">${s.registration?'Enregistrement n° '+esc(s.registration)+'<br>':''}${s.hostType==='Professionnel'?esc(s.professional):'Ce logement est proposé par un particulier. Les protections propres aux contrats avec un professionnel ne s’appliquent pas à cette location.'}</p><p style="font-size:13px;line-height:1.7;color:#627068" data-listing-description>${esc(s.desc)}</p>${photos.length > 1 ? `<div class="photo-strip">${photos.slice(1).map(img => `<img src="${esc(imageUrl(img))}" alt="Photo supplémentaire de ${esc(s.title)}" style="width:72px;height:60px;object-fit:cover;border-radius:8px">`).join('')}</div>` : ''}<form onsubmit="bookStay(event,'${esc(s.id)}')"><div class="formgrid"><div class="field"><label>Arrivée</label><input type="date" name="start" required></div><div class="field"><label>Départ</label><input type="date" name="end" required></div></div><div class="field"><label>Voyageurs</label><select name="guests"><option value="2">2 voyageurs</option><option value="1">1 voyageur</option><option value="3">3 voyageurs</option><option value="4">4 voyageurs</option>${Array.from({length:12},(_,i)=>`<option value="${i+5}">${i+5} voyageurs</option>`).join("")}</select></div><div class="notice">Paiement sur place à l’arrivée ou par carte ou PayPal après confirmation si le bouton est disponible dans Mes voyages. Demande gratuite sans engagement et contrat écrit avant confirmation. Ne payez rien avant confirmation. ${s.depositPct?'Acompte facultatif de '+Number(s.depositPct)+' % par carte si disponible au moins 24 h avant le jour d’arrivée. Solde à régler manuellement avant l’arrivée.':''} <a href="#" onclick="openLegal();return false">Voir les conditions</a>.</div><button class="solid full">Demander ce séjour · ${Number(s.price).toFixed(2)} € / nuit</button></form><button class="outline full" style="margin-top:10px" onclick="messageHost('${esc(s.id)}')">Écrire à l’hôte</button>`);
   const date=document.getElementById('searchDate').value, count=document.getElementById('searchGuests').selectedIndex;
   document.querySelector('#modal [name="start"]').value=date;
   const selector=document.querySelector('#modal [name="guests"]');
@@ -116,7 +116,7 @@ async function bookStay(event, id) {
   const nights=(Date.parse(form.end)-Date.parse(form.start))/86400000;
   if(!Number.isInteger(nights)||nights<1||nights>90)return toast('Choisissez un séjour de 1 à 90 nuits.');
   const price=stays().find(item=>item.id===id)?.price;
-  if(!price||!confirm('Du '+form.start+' au '+form.end+' · '+form.guests+' voyageur(s) · '+nights+' nuit(s) · Total '+(nights*price).toFixed(2)+' €. Envoyer une demande sans engagement, avec règlement direct à l’arrivée ?'))return;
+  if(!price||!confirm('Du '+form.start+' au '+form.end+' · '+form.guests+' voyageur(s) · '+nights+' nuit(s) · Total '+(nights*price).toFixed(2)+' €. Envoyer une demande sans engagement, sans débit immédiat ?'))return;
   try { const result = await post('/api/bookings', { direct:true, listingId: id, start: form.start, end: form.end, guests: Number(form.guests) }); await openBookings(); toast(result.message); }
   catch (error) { toast(error.message); if (error.code === 'SUBSCRIPTION_REQUIRED') showSubscription(); }
 }
@@ -133,22 +133,69 @@ async function cardHost(){
  if(!confirm('Configurer votre compte vendeur Stripe pour recevoir directement les paiements par carte ? Stripe vérifie votre identité et applique ses frais de transaction. Le paiement sur place reste possible.'))return;
  try{const r=await post('/api/card/host',{consent:true,country});if(r.url)location.assign(r.url);else await openBookings('host')}catch(e){toast(e.message)}
 }
-async function cardPay(id,cents,stop=false){
- if(!confirm(stop?'Fermer le paiement par carte et vérifier son statut avant de régler sur place ?':'Payer le propriétaire par carte sur Stripe pour '+(cents/100).toFixed(2)+' € ? Vérifiez votre contrat et ses conditions d’annulation.'))return;
- try{const r=await post('/api/card/stay',{id,cents,stop});if(r.url)location.assign(r.url);else await openBookings()}catch(e){toast(e.message)}
+const splitLabels=[
+ ['Tout payer par carte','Pay in full by card','Pagar todo con tarjeta','Paga tutto con carta','Pagar tudo com cartão','Gesamtbetrag per Karte','Оплатить картой полностью','دفع المبلغ كاملاً بالبطاقة','银行卡全额付款'],
+ ['Verser l’acompte','Pay deposit','Pagar anticipo','Versa acconto','Pagar sinal','Anzahlung leisten','Внести предоплату','دفع المقدّم','支付预付款'],
+ ['Payer le solde','Pay balance','Pagar saldo','Paga il saldo','Pagar saldo','Restbetrag zahlen','Оплатить остаток','دفع الرصيد','支付余款'],
+ ['Acompte reçu','Deposit paid','Anticipo pagado','Acconto versato','Sinal pago','Anzahlung bezahlt','Предоплата внесена','تم دفع المقدّم','已付预付款'],
+ ['Acompte facultatif','Optional deposit','Anticipo opcional','Acconto facoltativo','Sinal opcional','Optionale Anzahlung','Предоплата по желанию','دفعة مقدمة اختيارية','可选预付款'],
+ ['Solde','Balance','Saldo','Saldo','Saldo','Restbetrag','Остаток','المبلغ المتبقي','余款'],
+ ['avant','before','antes de','entro','antes de','vor','до','قبل','截止'],
+ ['Aucun prélèvement automatique.','No automatic charge.','Sin cobro automático.','Nessun addebito automatico.','Sem débito automático.','Keine automatische Abbuchung.','Без автосписания.','لا يوجد خصم تلقائي.','不会自动扣款。'],
+ ['Acompte par carte','Card deposit','Anticipo con tarjeta','Acconto con carta','Sinal com cartão','Anzahlung per Karte','Предоплата картой','دفعة مقدمة بالبطاقة','银行卡预付款'],
+ ['désactivé','off','desactivado','disattivato','desativado','aus','отключено','معطل','已关闭'],
+ ['Appliquer aux nouvelles demandes','Apply to new requests','Aplicar a nuevas solicitudes','Applica alle nuove richieste','Aplicar a novos pedidos','Für neue Anfragen übernehmen','Применить к новым заявкам','تطبيق على الطلبات الجديدة','应用于新请求'],
+ ['Paiement intégral sur place possible selon le contrat.','Full payment on arrival is available by agreement.','Pago íntegro a la llegada según contrato.','Pagamento totale in loco secondo il contratto.','Pagamento integral à chegada conforme o contrato.','Vollzahlung vor Ort nach Vereinbarung.','Полная оплата при заезде по договору.','يمكن الدفع بالكامل عند الوصول حسب الاتفاق.','可按协议到店全额付款。']
+];
+function splitText(i){return splitLabels[i][['fr','en','es','it','pt','de','ru','ar','zh-Hans'].indexOf(document.documentElement.lang)]||splitLabels[i][0]}
+async function saveDeposit(event,id){
+ event.preventDefault();
+ const form=event.currentTarget,pct=Number(form.pct.value);
+ try{
+  await post('/api/listings/deposit',{id,pct});
+  await refreshListings();await dashboardTab('host');
+  toast(pct?'Acompte proposé pour les nouvelles demandes.':'Acompte désactivé pour les nouvelles demandes.');
+ }catch(e){toast(e.message)}
+}
+function depositSettings(s,data){
+ if(s.status==='removed')return '';
+ const pct=Number(s.depositPct||0);
+ if(!pct&&!(data.cardReady&&data.cardLinked))return '<small>Reliez Stripe Connect pour proposer un acompte.</small>';
+ return `<details style="margin:12px 0"><summary style="cursor:pointer"><strong>${splitText(8)} · ${pct?pct+' %':splitText(9)}</strong></summary>
+ <form onsubmit="saveDeposit(event,'${esc(s.id)}')"><div class="field"><label>Part du séjour à régler à la confirmation (%)<input type="number" name="pct" min="0" max="50" step="1" required value="${pct}"></label></div>
+ <small>0 pour désactiver, ou 10 à 50 %. Le voyageur règle lui-même le solde avant l’arrivée. Précisez les deux versements et les conditions d’annulation dans le contrat. Le paiement intégral par carte ou sur place reste possible.</small>
+ <button class="outline" type="submit">${splitText(10)}</button></form></details>`;
+}
+async function cardPay(id,cents,stop=false,step='full'){
+ const action=step==='deposit'?'Verser un acompte de ':step==='balance'?'Régler le solde de ':'Régler la totalité de ';
+ if(!confirm(stop?'Fermer cette session Stripe et vérifier le paiement ?':action+(cents/100).toFixed(2)+' € au propriétaire sur Stripe ? Vérifiez votre contrat et ses conditions d’annulation.'))return;
+ try{const r=await post('/api/card/stay',{id,cents,stop,step});if(r.url)location.assign(r.url);else await openBookings()}catch(e){toast(e.message)}
 }
 function stayPay(b,data,guest){
- const args="'"+esc(b.id)+"',"+Number(b.total_cents);
- const card='<button class="solid" onclick="cardPay('+args+')">Payer '+(b.total_cents/100).toFixed(2)+' € par carte</button>';
- if(b.card&&b.processing&&guest)return '<small>Paiement en cours. Ne réglez pas sur place avant vérification.</small>'+card+'<button class="outline" onclick="cardPay('+args+',true)">Fermer le paiement par carte</button>';
-
- if(b.refund_cents)return '<small>Remboursement demandé</small>';
- if(b.paid)return '<small>Payé en ligne · aucun second règlement</small>';
- if(b.processing)return '<small>Paiement en vérification. Ne payez pas à nouveau. Contactez l’équipe.</small>';
- if(b.status!=='confirmed')return '';
- const choice=guest&&data.cardReady&&b.card_ok&&b.starts_on>new Date().toISOString().slice(0,10)?card:'';
- if(guest&&data.paypalReady&&b.can_pay&&b.starts_on>new Date().toISOString().slice(0,10))return choice+`<small>Au choix, sur place à l’arrivée ou en ligne</small><button class="solid" onclick="payStay('${esc(b.id)}',${Number(b.total_cents)})">Payer ${(b.total_cents/100).toFixed(2)} € via PayPal</button>`;
- return choice+'<small>Règlement sur place prévu</small>';
+ const total=Number(b.total_cents),part=Number(b.deposit_cents||0),balance=total-part;
+ const money=n=>(n/100).toFixed(2)+' €';
+ const start=Date.parse(b.starts_on+'T00:00:00Z'),left=start-Date.now();
+ const deadline=new Date(start-86400000).toLocaleDateString('fr-FR',{timeZone:'UTC'});
+ const due=splitText(5)+' · '+money(balance)+' · '+splitText(6)+' '+deadline+' 23:28 UTC. '+splitText(7);
+ const button=(step,label,stop=false)=>{
+   const amount=step==='deposit'?part:step==='balance'?balance:total;
+   return `<button class="${stop?'outline':'solid'}" onclick="cardPay('${esc(b.id)}',${amount},${stop},'${step}')">${label}${stop?'':' · '+money(amount)}</button>`;
+ };
+ if(b.refund_cents)return '<small>Remboursement demandé · '+money(b.refund_cents)+'</small>';
+ if(b.refunding)return '<small>Remboursement en cours. Aucun nouveau paiement. L’hôte peut reprendre l’annulation.</small>';
+ if(b.paid)return '<small>Payé en ligne · '+money(total)+(b.deposit_paid?' (acompte et solde)':'')+' · aucun second règlement</small>';
+ if(b.processing){
+   const step=b.card_step||'full';
+   return '<small>Paiement en cours de vérification. Ne payez pas une seconde fois.</small>'+(b.card&&guest?button(step,'Reprendre sur Stripe')+button(step,'Fermer le paiement par carte',true):'');
+ }
+ const ready=guest&&data.cardReady&&b.card_ok&&left>0;
+ if(b.status==='cancelled')return '';
+ if(b.deposit_paid)return '<small><b>'+splitText(3)+' · '+money(part)+'</b></small><small>'+due+'</small>'+(ready&&left>1920000?button('balance',splitText(2)):left<=1920000?'<small>Échéance dépassée. Convenez par écrit du règlement du seul solde.</small>':guest?'<small>Paiement indisponible. Contactez l’hôte.</small>':'');
+ const split=part&&left>=86400000?'<small>'+splitText(4)+' · '+Number(b.deposit_pct)+' % · '+money(part)+'. '+due+'</small>':'';
+ if(b.status!=='confirmed')return b.status==='pending'?split:'';
+ const card=ready?button('full',splitText(0))+(split?button('deposit',splitText(1)):''):'';
+ const paypal=guest&&data.paypalReady&&b.can_pay&&left>0?`<button class="solid" onclick="payStay('${esc(b.id)}',${total})">Payer ${money(total)} via PayPal</button>`:'';
+ return '<small>'+splitText(11)+'</small>'+split+card+paypal;
 }
 async function linkSeller(){
  if(!confirm('Autoriser le partage des informations nécessaires avec PayPal pour relier votre compte vendeur, recevoir les paiements et gérer les remboursements ?'))return;
@@ -185,12 +232,12 @@ async function dashboardTab(mode) {
       return;
     }
     const owned = data.bookings.filter(b => b.owner_id === currentUser.id);
-    el.innerHTML = `<div class="notice"><b>Abonnement propriétaire : ${esc(statusLabel(data.subscription))}</b><br>Un abonnement actif est nécessaire pour publier et maintenir vos annonces visibles.</div>${data.paypalReady?(data.sellerLinked?'<p>Compte vendeur PayPal connecté</p>':'<button class="outline" onclick="linkSeller()">Activer PayPal en complément du paiement sur place</button>'):'<p>Paiement sur place disponible. Pour proposer la carte bancaire, activez votre abonnement puis reliez votre compte Stripe Connect.</p>'}${data.cardReady&&data.subscription==='active'?(data.cardLinked?'<p>Paiement par carte activé avec Stripe</p>':merchantSetup(data.merchantCountries||[])):''}<h3>Vos annonces</h3>${data.listings.length ? data.listings.map(s => `<div class="dash-item"><div><strong>${esc(s.title)}</strong><small>${esc(displayPlace(s))} · ${Number(s.price).toFixed(2)} € / nuit</small>${s.annual?`<button class="outline" onclick="editAnnual('${esc(s.id)}')">Actualiser les nuitées</button>`:''}</div><span class="badge">${esc(({pending:'À valider',hidden:'Masquée',removed:'Retirée',active:data.subscription==='active'?'En ligne':'Abonnement requis'})[s.status]||'À vérifier')}</span></div>`).join('') : '<div class="empty">Aucun logement publié.</div>'}<h3>Réservations reçues</h3>${owned.length ? owned.map(b => `<div class="dash-item"><div><strong>${esc(b.listing_title)}</strong><small>${esc(b.guest_name)} · ${b.guests} pers. · ${(b.total_cents/100).toFixed(2)} € · ${esc(b.starts_on)} → ${esc(b.ends_on)}</small><small>${esc(statusLabel(b.status))}</small>${stayPay(b,data,false)}</div><button class="outline" onclick="openMessages({listingId:'${esc(b.listing_id)}',guestId:'${esc(b.guest_id)}'})">Écrire au voyageur</button>${b.status==='pending'?`<button class="solid" onclick="agreeStay('${esc(b.id)}')">Confirmer le séjour</button>`:''}${['confirmed','pending'].includes(b.status) ? `<button class="outline" onclick="cancelBooking('${esc(b.id)}')">Annuler</button>` : ''}</div>`).join('') : '<div class="empty">Aucune réservation reçue.</div>'}<h3>Vos avis</h3>${data.reviews.length ? data.reviews.map(r => `<div class="dash-item"><div>★ ${r.rating} · ${esc(r.body)}</div></div>`).join('') : '<div class="empty">Aucun avis pour le moment.</div>'}<button class="solid" onclick="openHost()">Ajouter un logement</button>`;
+    el.innerHTML = `<div class="notice"><b>Abonnement propriétaire : ${esc(statusLabel(data.subscription))}</b><br>Un abonnement actif est nécessaire pour publier et maintenir vos annonces visibles.</div>${data.paypalReady?(data.sellerLinked?'<p>Compte vendeur PayPal connecté</p>':'<button class="outline" onclick="linkSeller()">Activer PayPal en complément du paiement sur place</button>'):'<p>Paiement sur place disponible. Pour proposer la carte bancaire, activez votre abonnement puis reliez votre compte Stripe Connect.</p>'}${data.cardReady&&data.subscription==='active'?(data.cardLinked?'<p>Paiement par carte activé avec Stripe</p>':merchantSetup(data.merchantCountries||[])):''}<h3>Vos annonces</h3>${data.listings.length ? data.listings.map(s => `<div class="dash-item"><div><strong>${esc(s.title)}</strong><small>${esc(displayPlace(s))} · ${Number(s.price).toFixed(2)} € / nuit</small>${depositSettings(s,data)}${s.annual?`<button class="outline" onclick="editAnnual('${esc(s.id)}')">Actualiser les nuitées</button>`:''}</div><span class="badge">${esc(({pending:'À valider',hidden:'Masquée',removed:'Retirée',active:data.subscription==='active'?'En ligne':'Abonnement requis'})[s.status]||'À vérifier')}</span></div>`).join('') : '<div class="empty">Aucun logement publié.</div>'}<h3>Réservations reçues</h3>${owned.length ? owned.map(b => `<div class="dash-item"><div><strong>${esc(b.listing_title)}</strong><small>${esc(b.guest_name)} · ${b.guests} pers. · ${(b.total_cents/100).toFixed(2)} € · ${esc(b.starts_on)} → ${esc(b.ends_on)}</small><small>${esc(statusLabel(b.status))}</small>${stayPay(b,data,false)}</div><button class="outline" onclick="openMessages({listingId:'${esc(b.listing_id)}',guestId:'${esc(b.guest_id)}'})">Écrire au voyageur</button>${b.status==='pending'?`<button class="solid" onclick="agreeStay('${esc(b.id)}')">Confirmer le séjour</button>`:''}${['confirmed','pending'].includes(b.status) ? `<button class="outline" onclick="cancelBooking('${esc(b.id)}')">Annuler</button>` : ''}</div>`).join('') : '<div class="empty">Aucune réservation reçue.</div>'}<h3>Vos avis</h3>${data.reviews.length ? data.reviews.map(r => `<div class="dash-item"><div>★ ${r.rating} · ${esc(r.body)}</div></div>`).join('') : '<div class="empty">Aucun avis pour le moment.</div>'}<button class="solid" onclick="openHost()">Ajouter un logement</button>`;
   } catch (error) { el.innerHTML = `<div class="empty">${esc(error.message)}</div>`; }
 }
 function statusLabel(status) { return ({ active: 'Actif', pending: 'En attente de l’hôte', confirmed: 'Confirmée', cancelled: 'Annulée', inactive: 'Inactif', suspended: 'Suspendu', past_due: 'Paiement à régulariser', expired: 'Expiré' })[status] || status; }
 async function cancelBooking(id) {
-  if (!confirm('Annuler cette demande ou ce séjour ? Les conditions convenues par écrit avec l’hôte restent applicables.')) return;
+  if (!confirm('Annuler cette demande ou ce séjour ? Une annulation par l’hôte avant l’arrivée entraîne le remboursement de tous les versements en ligne, acompte compris.')) return;
   try { const result = await post(`/api/bookings/${encodeURIComponent(id)}/cancel`, {}); toast(result.message||'Annulation enregistrée.'); await openBookings(); }
   catch (error) { toast(error.message); }
 }
@@ -212,7 +259,7 @@ async function finishEnd(btn){
  catch(error){btn.disabled=false;toast(error.message)}
 }
 async function agreeStay(id){
- if(!confirm('Un contrat écrit a-t-il été conclu avec le voyageur, prix et annulation inclus ? Confirmer le séjour avec règlement sur place ou en ligne si disponible ?'))return;
+ if(!confirm('Un contrat écrit a-t-il été conclu avec le voyageur, prix, éventuel acompte, date du solde et annulation inclus ? Confirmer le séjour avec règlement sur place ou en ligne si disponible ?'))return;
  try{await post('/api/bookings/confirm',{id,agreed:true});await openBookings('host');toast('Séjour confirmé');}catch(e){toast(e.message)}
 }
 function annualFields(){
